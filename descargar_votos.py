@@ -1,0 +1,205 @@
+"""
+Descarga todas las votaciones de un usuario de FilmAffinity
+y las guarda en una base de datos SQLite local.
+
+Uso:  python descargar_votos.py 822686
+"""
+import random
+import re
+import sqlite3
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+import requests
+from bs4 import BeautifulSoup
+
+URL = "https://www.filmaffinity.com/es/userratings.php"
+CABECERAS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+    "Accept-Language": "es-ES,es;q=0.9",
+}
+RUTA_BD = Path("datos") / "cine.db"
+
+MESES = {"enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
+         "julio": 7, "agosto": 8, "septiembre": 9, "octubre": 10,
+         "noviembre": 11, "diciembre": 12}
+
+ESQUEMA = """
+CREATE TABLE IF NOT EXISTS peliculas (
+    id INTEGER PRIMARY KEY, titulo TEXT, anio INTEGER, pais TEXT, tipo TEXT,
+    nota_media REAL, num_votos INTEGER, directores TEXT, reparto TEXT,
+    poster TEXT, actualizada TEXT
+);
+CREATE TABLE IF NOT EXISTS votos (
+    usuario_id INTEGER, pelicula_id INTEGER, nota INTEGER, fecha TEXT,
+    PRIMARY KEY (usuario_id, pelicula_id)
+);
+CREATE TABLE IF NOT EXISTS historial_votos (
+    usuario_id INTEGER, pelicula_id INTEGER,
+    nota_anterior INTEGER, fecha_anterior TEXT,
+    nota_nueva INTEGER, fecha_nueva TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_votos_nota ON votos (usuario_id, nota);
+CREATE INDEX IF NOT EXISTS idx_peliculas_anio ON peliculas (anio);
+"""
+
+
+def convertir_fecha(texto):
+    """'votada 26 de octubre de 2026' -> '2026-10-26'"""
+    m = re.search(r"(\d{1,2}) de (\w+) de (\d{4})", texto)
+    if not m:
+        return None
+    dia, mes, anio = m.groups()
+    return date(int(anio), MESES[mes.lower()], int(dia)).isoformat()
+
+
+def a_numero(texto, decimal=False):
+    """'7.629' -> 7629   |   '6,0' -> 6.0"""
+    limpio = texto.strip().replace(".", "").replace(",", ".")
+    try:
+        return float(limpio) if decimal else int(limpio)
+    except ValueError:
+        return None
+
+
+def poster_mediano(tarjeta):
+    img = tarjeta.select_one(".mc-poster img")
+    if not img or not img.get("data-srcset"):
+        return None
+    for parte in img["data-srcset"].split(","):
+        url, _, ancho = parte.strip().partition(" ")
+        if ancho == "300w":
+            return url
+    return None
+
+
+def leer_pagina(html):
+    """Devuelve la lista de votos de la página y el número total de páginas."""
+    soup = BeautifulSoup(html, "html.parser")
+    votos = []
+
+    # Cada bloque agrupa los votos de un mismo día
+    for bloque in soup.select("div.fa-content-card"):
+        cabecera = bloque.select_one(".card-header")
+        fecha = convertir_fecha(cabecera.get_text()) if cabecera else None
+
+        for fila in bloque.select("div.row.mb-4"):
+            tarjeta = fila.select_one(".movie-card[data-movie-id]")
+            caja_nota = fila.select_one(".fa-user-rat-box")
+            if not tarjeta or not caja_nota:
+                continue
+
+            tipo = tarjeta.select_one(".types-wrapper .type")
+            pais = tarjeta.select_one("img.nflag")
+            anio = tarjeta.select_one(".mc-year")
+            media = tarjeta.select_one(".fa-avg-rat-box .avg")
+            num = tarjeta.select_one(".fa-avg-rat-box .count")
+
+            votos.append({
+                "id": int(tarjeta["data-movie-id"]),
+                "titulo": tarjeta.select_one(".mc-title a").get_text(strip=True),
+                "anio": a_numero(anio.get_text()) if anio else None,
+                "pais": pais["alt"] if pais else None,
+                "tipo": tipo.get_text(strip=True) if tipo else "Película",
+                "nota_media": a_numero(media.get_text(), decimal=True) if media else None,
+                "num_votos": a_numero(num.get_text()) if num else None,
+                "directores": ", ".join(a["title"] for a in tarjeta.select(".mc-director a")),
+                "reparto": ", ".join(a["title"] for a in tarjeta.select(".mc-cast a")),
+                "poster": poster_mediano(tarjeta),
+                "nota": a_numero(caja_nota.get_text()),
+                "fecha": fecha,
+            })
+
+    paginas = [int(a.get_text()) for a in soup.select(".pager-bs a.page-link")
+               if a.get_text().strip().isdigit()]
+    return votos, max(paginas, default=1)
+
+
+def guardar(bd, usuario_id, votos):
+    """Guarda los votos. Si una nota ha cambiado, apunta la anterior en el historial."""
+    hoy = date.today().isoformat()
+    cambios = 0
+    for v in votos:
+        bd.execute(
+            """INSERT OR REPLACE INTO peliculas
+               VALUES (:id, :titulo, :anio, :pais, :tipo, :nota_media,
+                       :num_votos, :directores, :reparto, :poster, :hoy)""",
+            {**v, "hoy": hoy},
+        )
+        anterior = bd.execute(
+            "SELECT nota, fecha FROM votos WHERE usuario_id = ? AND pelicula_id = ?",
+            (usuario_id, v["id"]),
+        ).fetchone()
+        if anterior and anterior[0] != v["nota"]:
+            bd.execute(
+                "INSERT INTO historial_votos VALUES (?, ?, ?, ?, ?, ?)",
+                (usuario_id, v["id"], anterior[0], anterior[1], v["nota"], v["fecha"]),
+            )
+            cambios += 1
+        bd.execute(
+            "INSERT OR REPLACE INTO votos VALUES (?, ?, ?, ?)",
+            (usuario_id, v["id"], v["nota"], v["fecha"]),
+        )
+    bd.commit()
+    return cambios
+
+
+def main():
+    usuario_id = int(sys.argv[1]) if len(sys.argv) > 1 else 822686
+
+    RUTA_BD.parent.mkdir(exist_ok=True)
+    bd = sqlite3.connect(RUTA_BD)
+    bd.executescript(ESQUEMA)
+
+    sesion = requests.Session()
+    sesion.headers.update(CABECERAS)
+
+    pagina, total, leidos = 1, 1, 0
+    while pagina <= total:
+        parametros = {"user_id": usuario_id, "p": pagina,
+                      "orderby": "rating-date", "chv": "list"}
+        r = sesion.get(URL, params=parametros, timeout=20)
+        if r.status_code != 200:
+            print(f"Página {pagina}: código {r.status_code}. Me detengo.")
+            break
+
+        votos, total_paginas = leer_pagina(r.text)
+        if pagina == 1:
+            total = total_paginas
+        if not votos:
+            print(f"Página {pagina} sin votos. Fin.")
+            break
+
+        cambios = guardar(bd, usuario_id, votos)
+        leidos += len(votos)
+        aviso = f" ({cambios} notas cambiadas)" if cambios else ""
+        print(f"Página {pagina}/{total}: {len(votos)} votos{aviso}")
+
+        pagina += 1
+        if pagina <= total:
+            time.sleep(random.uniform(2, 4))  # vamos despacio, sin saturar la web
+
+    guardados = bd.execute(
+        "SELECT COUNT(*) FROM votos WHERE usuario_id = ?", (usuario_id,)
+    ).fetchone()[0]
+    print(f"\nListo: {leidos} votos leídos, {guardados} guardados en {RUTA_BD}")
+
+    print("\nUna muestra: tus películas mejor votadas anteriores a 1990")
+    consulta = """
+        SELECT p.titulo, p.anio, v.nota
+        FROM votos v JOIN peliculas p ON p.id = v.pelicula_id
+        WHERE v.usuario_id = ? AND p.anio < 1990 AND p.tipo = 'Película'
+        ORDER BY v.nota DESC, p.anio
+        LIMIT 10
+    """
+    for titulo, anio, nota in bd.execute(consulta, (usuario_id,)):
+        print(f"  {nota:>2}  {titulo} ({anio})")
+
+    bd.close()
+
+
+if __name__ == "__main__":
+    main()
