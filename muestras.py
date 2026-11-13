@@ -10,7 +10,7 @@ CABECERAS = {
 }
 
 PAGINAS = {
-    "tema_giallo_lista.html": "https://www.filmaffinity.com/es/movietopic.php?topic=150356&orderby=avg-desc&chv=list&nodoc",
+    "alma_219206_nota.html": "https://www.filmaffinity.com/es/userratings.php?user_id=219206&p=1&orderby=rating&chv=list",
 }
 
 carpeta = Path("muestras")

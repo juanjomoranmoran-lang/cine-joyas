@@ -1,14 +1,18 @@
 """
-Recomendador, versión 0.3 (en la consola).
+Recomendador, versión 0.5 (en la consola).
 
 Uso:
-    python recomendador.py              -> tus 20 mejores recomendaciones
-    python recomendador.py 1990         -> solo anteriores a 1990
-    python recomendador.py joyas        -> solo películas poco conocidas
-    python recomendador.py joyas 1980   -> se pueden combinar
+    python recomendador.py                   -> tus 20 mejores películas
+    python recomendador.py 1990              -> solo anteriores a 1990
+    python recomendador.py joyas             -> solo películas poco conocidas
+    python recomendador.py series            -> series (incluidas las documentales)
+    python recomendador.py documentales      -> documentales
+    python recomendador.py volver            -> solo propuestas para volver a ver
+    python recomendador.py almas             -> cuánto coincide contigo cada alma gemela
+Se pueden combinar:  python recomendador.py documentales joyas 1990
 """
-import random
 import math
+import random
 import sqlite3
 import sys
 from collections import defaultdict
@@ -27,10 +31,12 @@ PENALIZACION_RECIENTE = 0.2
 NOTA_MINIMA = 5.8             # en escala FilmAffinity
 AJUSTE_TMDB = 0.7             # TMDb suele puntuar algo más alto que FilmAffinity
 PESO_APOYOS = 0.6             # peso de "te gustó X y se parece"
+PESO_ALMAS = 0.8              # peso de lo que adoran tus almas gemelas afines
 MOTIVO_MINIMO = 1.2           # solo se menciona "porque te gustó X" si el vínculo es fuerte
 JOYA_MAX_VOTOS_FA = 5000      # en modo joyas, máximo de votos en FilmAffinity...
 JOYA_MAX_VOTOS_TMDB = 500     # ...o en TMDb, si no tenemos la de FilmAffinity
-TIPOS_EXCLUIDOS = {"Interactivo", "Videoclip", "Cortometraje", "Corto"}
+TIPOS_EXCLUIDOS = {"Interactivo", "Videoclip", "Cortometraje", "Corto", "Episodio"}
+MAX_POR_ALMA = 4              # recomendaciones como mucho por alma gemela cuando es la única que la avala
 REENCUENTRO_ANOS = 10         # años desde que votaste con 8 o más
 SEGUNDA_OPORTUNIDAD_ANOS = 8  # años desde que votaste con 6 o menos
 
@@ -39,17 +45,23 @@ MINIMO_PELICULAS = 3          # un rasgo necesita al menos 3 películas tuyas
 SUAVIZADO = 2.5               # prudencia antes de fiarse de un rasgo
 VIDA_MEDIA = 10               # años: un voto de hace 10 años pesa la mitad
 
+# --- Almas gemelas ---
+ALMAS_NOTA_FAN = 8            # a partir de qué nota consideramos que una película le encanta
+ALMAS_MINIMO_COMUNES = 5      # películas en común necesarias para fiarse de su afinidad
+
+MODOS = ("joyas", "volver", "almas", "series", "documentales")
+
 
 def leer_argumentos():
-    joyas, antes_de, volver = False, None, False
+    opciones = {modo: False for modo in MODOS}
+    opciones["antes_de"] = None
     for a in sys.argv[1:]:
-        if a.lower() == "joyas":
-            joyas = True
-        elif a.lower() == "volver":
-            volver = True
-        elif a.isdigit():
-            antes_de = int(a)
-    return joyas, antes_de, volver
+        a = a.lower()
+        if a.isdigit():
+            opciones["antes_de"] = int(a)
+        elif a in MODOS:
+            opciones[a] = True
+    return opciones
 
 
 def cargar_rasgos(bd):
@@ -136,6 +148,60 @@ def calcular_apoyos(bd, votos, media):
 
     return apoyos, mejor_motivo, titulos
 
+
+def calcular_almas(bd, votos, media):
+    """Cuánto coincide contigo cada alma gemela y qué películas que no has visto adoran."""
+    bd.execute("CREATE TABLE IF NOT EXISTS almas "
+               "(usuario_id INTEGER PRIMARY KEY, nombre TEXT, actualizada TEXT)")
+    nombres = dict(bd.execute("SELECT usuario_id, nombre FROM almas"))
+
+    sus_votos = defaultdict(dict)
+    for uid, pid, nota in bd.execute(
+            "SELECT usuario_id, pelicula_id, nota FROM votos WHERE usuario_id <> ?",
+            (MI_USUARIO,)):
+        sus_votos[uid][pid] = nota
+
+    afinidad, comunes, tu_media_en_sus_favoritas = {}, {}, {}
+    for uid, sus in sus_votos.items():
+        tus_notas = [votos[p][0] for p, n in sus.items() if n >= ALMAS_NOTA_FAN and p in votos]
+        comunes[uid] = len(tus_notas)
+        if tus_notas:
+            tu_media_en_sus_favoritas[uid] = sum(tus_notas) / len(tus_notas)
+        if len(tus_notas) >= ALMAS_MINIMO_COMUNES:
+            afinidad[uid] = sum(n - media for n in tus_notas) / (len(tus_notas) + 5)
+
+    apoyo, fans = defaultdict(float), defaultdict(list)
+    for uid, sus in sus_votos.items():
+        peso = afinidad.get(uid, 0)
+        if peso <= 0:
+            continue
+        for pid, nota in sus.items():
+            if nota >= ALMAS_NOTA_FAN and pid not in votos:
+                apoyo[pid] += peso * (nota - 7)
+                fans[pid].append((nota, peso, uid))
+
+    return {"afinidad": afinidad, "comunes": comunes, "nombres": nombres,
+            "tu_media": tu_media_en_sus_favoritas, "apoyo": apoyo, "fans": fans}
+
+
+def nombre_alma(almas, uid):
+    return almas["nombres"].get(uid) or f"tu alma gemela {uid}"
+
+
+def mostrar_almas(almas, media):
+    print(f"Tus almas gemelas, de más a menos afín (tu nota media: {media:.1f})\n")
+    orden = sorted(almas["comunes"], key=lambda u: almas["afinidad"].get(u, -99), reverse=True)
+    for uid in orden:
+        n = almas["comunes"][uid]
+        nombre = nombre_alma(almas, uid)
+        if uid in almas["afinidad"]:
+            tu_media = f"{almas['tu_media'][uid]:.1f}".replace(".", ",")
+            print(f"  {almas['afinidad'][uid]:+.2f}  {nombre}: de sus favoritas has visto {n}, "
+                  f"y les das de media un {tu_media}")
+        else:
+            print(f"     ?   {nombre}: solo {n} favoritas en común, aún no sé cuánto os parecéis")
+
+
 def mostrar_volver_a_ver(votos, rasgos, afinidad, fichas, cuantas):
     """Reencuentros con tus favoritas de hace años y segundas oportunidades."""
     hoy = date.today()
@@ -182,8 +248,9 @@ def mostrar_volver_a_ver(votos, rasgos, afinidad, fichas, cuantas):
                   f"y encaja con tu gusto actual. ¿Una segunda oportunidad?")
         print()
 
+
 def main():
-    joyas, antes_de, volver = leer_argumentos()
+    op = leer_argumentos()
     bd = sqlite3.connect(RUTA_BD)
     bd.execute("CREATE TABLE IF NOT EXISTS marcas "
                "(pelicula_id INTEGER PRIMARY KEY, marca TEXT, fecha TEXT)")
@@ -194,28 +261,43 @@ def main():
     rasgos = cargar_rasgos(bd)
     nombres_etiquetas = dict(bd.execute("SELECT id, nombre FROM etiquetas"))
     media, afinidad = calcular_perfil(votos, rasgos)
-    apoyos, mejor_motivo, titulos_tmdb = calcular_apoyos(bd, votos, media)
+    almas = calcular_almas(bd, votos, media)
 
+    if op["almas"]:
+        mostrar_almas(almas, media)
+        bd.close()
+        return
+
+    apoyos, mejor_motivo, titulos_tmdb = calcular_apoyos(bd, votos, media)
     fichas = {fila[0]: fila[1:] for fila in bd.execute(
         "SELECT id, titulo, anio, pais, tipo, nota_media, num_votos, directores FROM peliculas")}
     datos_tmdb = {fila[0]: fila[1:] for fila in bd.execute(
-        "SELECT fa_id, fecha, nota_tmdb, votos_tmdb FROM tmdb")}
-    if volver:
+        "SELECT fa_id, fecha, nota_tmdb, votos_tmdb, tipo, generos FROM tmdb")}
+
+    if op["volver"]:
         mostrar_volver_a_ver(votos, rasgos, afinidad, fichas, cuantas=10)
         bd.close()
         return
 
-    candidatas = (set(fichas) | set(apoyos)) - set(votos) - marcadas
+    candidatas = (set(fichas) | set(apoyos) | set(almas["apoyo"])) - set(votos) - marcadas
     resultados = []
     for c in candidatas:
         titulo, anio, pais, tipo, nota_fa, votos_fa, directores = fichas.get(c, (None,) * 7)
         titulo = titulo or titulos_tmdb.get(c)
-        fecha_t, nota_t, votos_t = datos_tmdb.get(c, (None, None, None))
+        fecha_t, nota_t, votos_t, tipo_t, generos_t = datos_tmdb.get(c, (None,) * 5)
         if not anio and fecha_t:
             anio = int(fecha_t[:4])
         if tipo in TIPOS_EXCLUIDOS or not titulo:
             continue
-        if antes_de and (not anio or anio >= antes_de):
+
+        # Películas, series y documentales, cada uno en su lista
+        es_serie = tipo_t == "serie" or "serie" in (tipo or "").lower()
+        if es_serie != op["series"]:
+            continue
+        es_documental = tipo == "Documental" or "Documental" in (generos_t or "")
+        if not es_serie and es_documental != op["documentales"]:
+            continue
+        if op["antes_de"] and (not anio or anio >= op["antes_de"]):
             continue
 
         # Nota de referencia: la de FilmAffinity si la hay; si no, la de TMDb rebajada
@@ -230,13 +312,15 @@ def main():
 
         muy_conocida = ((fuente == "FA" and votos_fa and votos_fa >= JOYA_MAX_VOTOS_FA) or
                         (fuente == "TMDb" and votos_t >= JOYA_MAX_VOTOS_TMDB))
-        if joyas and muy_conocida:
+        if op["joyas"] and muy_conocida:
             continue
 
         propios = rasgos.get(c, set())
         aportes = sorted(((afinidad[r], r) for r in propios if r in afinidad), reverse=True)
         apoyo = apoyos.get(c, 0)
-        if not aportes and not apoyo:
+        apoyo_almas = almas["apoyo"].get(c, 0)
+        # Lo que solo conocemos por TMDb necesita un aval: un alma gemela o una favorita muy parecida
+        if fuente == "TMDb" and not apoyo_almas and mejor_motivo.get(c, (0,))[0] < 1.5 * MOTIVO_MINIMO:
             continue
 
         contenido = sum(a for a, _ in aportes) / math.sqrt(len(propios)) if propios else 0
@@ -248,11 +332,18 @@ def main():
             epoca = -PENALIZACION_RECIENTE
         else:
             epoca = 0
-        puntos = (contenido + PESO_APOYOS * math.log1p(apoyo) + calidad
-                  + (0.3 if joya else 0) + epoca)
+        puntos = (contenido + PESO_APOYOS * math.log1p(apoyo)
+                  + PESO_ALMAS * math.log1p(apoyo_almas)
+                  + calidad + (0.3 if joya else 0) + epoca)
 
-        # Explicación: primero los rasgos de la película; el "porque te gustó" solo si es fuerte
-        razones = [nombre_rasgo(r, nombres_etiquetas) for a, r in aportes[:3] if a > 0]
+        # Explicación: almas gemelas primero, luego los rasgos, y el "porque te gustó" si es fuerte
+        razones = []
+        fans = sorted(almas["fans"].get(c, []), reverse=True)
+        if len(fans) == 1:
+            razones.append(f"{nombre_alma(almas, fans[0][2])} le da un {fans[0][0]}")
+        elif fans:
+            razones.append(f"{len(fans)} almas gemelas le dan {fans[-1][0]} o más")
+        razones += [nombre_rasgo(r, nombres_etiquetas) for a, r in aportes[:3] if a > 0]
         if joya:
             razones.append("joya poco conocida")
         if c in mejor_motivo and mejor_motivo[c][0] >= MOTIVO_MINIMO:
@@ -265,28 +356,34 @@ def main():
         else:
             nota_txt = f"TMDb {nota_t:.1f}".replace(".", ",") + f" ({votos_t} votos)"
         lista_directores = [d for d in (directores or "").split(", ") if d]
-        resultados.append((puntos, c, titulo, anio, pais, nota_txt, razones, lista_directores))
+        solo_alma = fans[0][2] if len(fans) == 1 else None
+        resultados.append((puntos, c, titulo, anio, pais, nota_txt, razones,
+                           lista_directores, solo_alma))
 
-    # Variedad: como mucho una película por director
+    # Variedad: como mucho una por director, y un máximo por alma gemela cuando avala sola
     resultados.sort(key=lambda r: r[0], reverse=True)
-    elegidas, usados = [], set()
+    elegidas, usados, por_alma = [], set(), defaultdict(int)
     for r in resultados:
         if set(r[7]) & usados:
             continue
+        if r[8] and por_alma[r[8]] >= MAX_POR_ALMA:
+            continue
         elegidas.append(r)
         usados |= set(r[7])
+        if r[8]:
+            por_alma[r[8]] += 1
         if len(elegidas) == CUANTAS:
             break
 
-    filtros = []
-    if joyas:
+    filtros = [modo for modo in ("series", "documentales") if op[modo]]
+    if op["joyas"]:
         filtros.append("joyas poco conocidas")
-    if antes_de:
-        filtros.append(f"anteriores a {antes_de}")
+    if op["antes_de"]:
+        filtros.append(f"anteriores a {op['antes_de']}")
     detalle = f" ({', '.join(filtros)})" if filtros else ""
     print(f"Tus {CUANTAS} recomendaciones{detalle} - tu nota media: {media:.1f}\n")
 
-    for i, (puntos, c, titulo, anio, pais, nota_txt, razones, _) in enumerate(elegidas, 1):
+    for i, (puntos, c, titulo, anio, pais, nota_txt, razones, _, _) in enumerate(elegidas, 1):
         datos = ", ".join(str(x) for x in (anio, pais) if x)
         print(f"{i:>2}. {titulo} ({datos}) - {nota_txt}  [{c}]")
         if razones:
@@ -297,9 +394,8 @@ def main():
         if plataformas:
             print(f"    Ver en: {', '.join(plataformas[:3])}")
         print()
-    
-    mostrar_volver_a_ver(votos, rasgos, afinidad, fichas, cuantas=3)
 
+    mostrar_volver_a_ver(votos, rasgos, afinidad, fichas, cuantas=3)
     bd.close()
 
 
