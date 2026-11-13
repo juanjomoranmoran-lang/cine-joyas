@@ -11,6 +11,8 @@ Uso:
     python recomendador.py almas             -> cuánto coincide contigo cada alma gemela
 Se pueden combinar:  python recomendador.py documentales joyas 1990
 """
+import csv
+from pathlib import Path
 import math
 import random
 import sqlite3
@@ -90,9 +92,23 @@ def cargar_rasgos(bd):
         rasgos[pid].add(f"decada:{int(fecha[:4]) // 10 * 10}")
     return rasgos
 
+def cargar_traducciones():
+    """Traducciones al castellano de las palabras clave de TMDb (traducciones.csv)."""
+    ruta = Path("traducciones.csv")
+    if not ruta.exists():
+        return {}
+    with ruta.open(encoding="utf-8") as f:
+        return {fila[0]: fila[1] for fila in csv.reader(f, delimiter=";")
+                if len(fila) >= 2 and fila[1].strip()}
+
+
+TRADUCCIONES = cargar_traducciones()
+
 
 def nombre_rasgo(rasgo, nombres_etiquetas):
     tipo, valor = rasgo.split(":", 1)
+    if tipo == "palabra":
+        return TRADUCCIONES.get(valor, valor)
     if tipo in ("tema", "grupo"):
         return nombres_etiquetas.get(rasgo, rasgo)
     if tipo == "decada":
