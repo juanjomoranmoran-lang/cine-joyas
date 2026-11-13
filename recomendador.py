@@ -1,10 +1,13 @@
 """
-Recomendador, versión 0.2 (en la consola).
+Recomendador, versión 0.3 (en la consola).
 
 Uso:
-    python recomendador.py          -> tus 20 mejores recomendaciones
-    python recomendador.py 1990     -> solo películas anteriores a 1990
+    python recomendador.py              -> tus 20 mejores recomendaciones
+    python recomendador.py 1990         -> solo anteriores a 1990
+    python recomendador.py joyas        -> solo películas poco conocidas
+    python recomendador.py joyas 1980   -> se pueden combinar
 """
+import random
 import math
 import sqlite3
 import sys
@@ -24,12 +27,29 @@ PENALIZACION_RECIENTE = 0.2
 NOTA_MINIMA = 5.8             # en escala FilmAffinity
 AJUSTE_TMDB = 0.7             # TMDb suele puntuar algo más alto que FilmAffinity
 PESO_APOYOS = 0.6             # peso de "te gustó X y se parece"
+MOTIVO_MINIMO = 1.2           # solo se menciona "porque te gustó X" si el vínculo es fuerte
+JOYA_MAX_VOTOS_FA = 5000      # en modo joyas, máximo de votos en FilmAffinity...
+JOYA_MAX_VOTOS_TMDB = 500     # ...o en TMDb, si no tenemos la de FilmAffinity
 TIPOS_EXCLUIDOS = {"Interactivo", "Videoclip", "Cortometraje", "Corto"}
+REENCUENTRO_ANOS = 10         # años desde que votaste con 8 o más
+SEGUNDA_OPORTUNIDAD_ANOS = 8  # años desde que votaste con 6 o menos
 
 # --- Cómo aprende tu perfil ---
 MINIMO_PELICULAS = 3          # un rasgo necesita al menos 3 películas tuyas
 SUAVIZADO = 2.5               # prudencia antes de fiarse de un rasgo
 VIDA_MEDIA = 10               # años: un voto de hace 10 años pesa la mitad
+
+
+def leer_argumentos():
+    joyas, antes_de, volver = False, None, False
+    for a in sys.argv[1:]:
+        if a.lower() == "joyas":
+            joyas = True
+        elif a.lower() == "volver":
+            volver = True
+        elif a.isdigit():
+            antes_de = int(a)
+    return joyas, antes_de, volver
 
 
 def cargar_rasgos(bd):
@@ -53,7 +73,6 @@ def cargar_rasgos(bd):
             rasgos[pid].add(f"pais:{pais}")
         if anio:
             rasgos[pid].add(f"decada:{anio // 10 * 10}")
-    # Década también para las que solo conocemos por TMDb
     for pid, fecha in bd.execute(
             "SELECT fa_id, fecha FROM tmdb WHERE fecha IS NOT NULL AND fecha <> ''"):
         rasgos[pid].add(f"decada:{int(fecha[:4]) // 10 * 10}")
@@ -117,27 +136,79 @@ def calcular_apoyos(bd, votos, media):
 
     return apoyos, mejor_motivo, titulos
 
+def mostrar_volver_a_ver(votos, rasgos, afinidad, fichas, cuantas):
+    """Reencuentros con tus favoritas de hace años y segundas oportunidades."""
+    hoy = date.today()
+    reencuentros, segundas = [], []
+    for pid, (nota, fecha) in votos.items():
+        titulo, anio, pais, tipo, nota_fa, votos_fa, directores = fichas.get(pid, (None,) * 7)
+        propios = rasgos.get(pid, set())
+        if not fecha or not titulo or tipo in TIPOS_EXCLUIDOS or not propios:
+            continue
+        anos = (hoy - date.fromisoformat(fecha)).days / 365.25
+        encaje = sum(afinidad.get(r, 0) for r in propios) / math.sqrt(len(propios))
+
+        if nota >= 8 and anos >= REENCUENTRO_ANOS:
+            puntos = encaje + 0.3 * (nota - 8) + 0.05 * anos
+            reencuentros.append((puntos, pid, titulo, anio, nota, fecha, nota_fa))
+        elif (nota <= 6 and anos >= SEGUNDA_OPORTUNIDAD_ANOS
+              and nota_fa and nota_fa >= 7.0 and encaje > 0):
+            puntos = encaje + 0.5 * (nota_fa - nota)
+            segundas.append((puntos, pid, titulo, anio, nota, fecha, nota_fa))
+
+    azar = random.Random(hoy.toordinal())   # cambia cada día, no cada vez que lo lanzas
+
+    def elegir(lista, n):
+        lista.sort(key=lambda x: x[0], reverse=True)
+        mejores = lista[:max(n * 4, 8)]
+        return azar.sample(mejores, min(n, len(mejores)))
+
+    n_segundas = max(1, cuantas // 3)
+    elegidas = [("reencuentro", x) for x in elegir(reencuentros, cuantas - n_segundas)]
+    elegidas += [("segunda", x) for x in elegir(segundas, n_segundas)]
+    if not elegidas:
+        return
+
+    print("Para volver a ver\n")
+    for clase, (_, pid, titulo, anio, nota, fecha, nota_fa) in elegidas:
+        cuando = int(fecha[:4])
+        print(f"  * {titulo} ({anio})  [{pid}]")
+        if clase == "reencuentro":
+            print(f"    Le diste un {nota} en {cuando}, hace {hoy.year - cuando} años. "
+                  f"¿Qué tal un reencuentro?")
+        else:
+            nota_fa_txt = f"{nota_fa:.1f}".replace(".", ",")
+            print(f"    Le diste un {nota} en {cuando}, pero FilmAffinity le da un {nota_fa_txt} "
+                  f"y encaja con tu gusto actual. ¿Una segunda oportunidad?")
+        print()
 
 def main():
-    antes_de = int(sys.argv[1]) if len(sys.argv) > 1 else None
+    joyas, antes_de, volver = leer_argumentos()
     bd = sqlite3.connect(RUTA_BD)
+    bd.execute("CREATE TABLE IF NOT EXISTS marcas "
+               "(pelicula_id INTEGER PRIMARY KEY, marca TEXT, fecha TEXT)")
 
     votos = {pid: (nota, fecha) for pid, nota, fecha in bd.execute(
         "SELECT pelicula_id, nota, fecha FROM votos WHERE usuario_id = ?", (MI_USUARIO,))}
+    marcadas = {pid for (pid,) in bd.execute("SELECT pelicula_id FROM marcas")}
     rasgos = cargar_rasgos(bd)
     nombres_etiquetas = dict(bd.execute("SELECT id, nombre FROM etiquetas"))
     media, afinidad = calcular_perfil(votos, rasgos)
     apoyos, mejor_motivo, titulos_tmdb = calcular_apoyos(bd, votos, media)
 
     fichas = {fila[0]: fila[1:] for fila in bd.execute(
-        "SELECT id, titulo, anio, pais, tipo, nota_media, num_votos FROM peliculas")}
+        "SELECT id, titulo, anio, pais, tipo, nota_media, num_votos, directores FROM peliculas")}
     datos_tmdb = {fila[0]: fila[1:] for fila in bd.execute(
         "SELECT fa_id, fecha, nota_tmdb, votos_tmdb FROM tmdb")}
+    if volver:
+        mostrar_volver_a_ver(votos, rasgos, afinidad, fichas, cuantas=10)
+        bd.close()
+        return
 
-    candidatas = (set(fichas) | set(apoyos)) - set(votos)
+    candidatas = (set(fichas) | set(apoyos)) - set(votos) - marcadas
     resultados = []
     for c in candidatas:
-        titulo, anio, pais, tipo, nota_fa, votos_fa = fichas.get(c, (None,) * 6)
+        titulo, anio, pais, tipo, nota_fa, votos_fa, directores = fichas.get(c, (None,) * 7)
         titulo = titulo or titulos_tmdb.get(c)
         fecha_t, nota_t, votos_t = datos_tmdb.get(c, (None, None, None))
         if not anio and fecha_t:
@@ -157,6 +228,11 @@ def main():
         if nota_ref < NOTA_MINIMA:
             continue
 
+        muy_conocida = ((fuente == "FA" and votos_fa and votos_fa >= JOYA_MAX_VOTOS_FA) or
+                        (fuente == "TMDb" and votos_t >= JOYA_MAX_VOTOS_TMDB))
+        if joyas and muy_conocida:
+            continue
+
         propios = rasgos.get(c, set())
         aportes = sorted(((afinidad[r], r) for r in propios if r in afinidad), reverse=True)
         apoyo = apoyos.get(c, 0)
@@ -165,9 +241,7 @@ def main():
 
         contenido = sum(a for a, _ in aportes) / math.sqrt(len(propios)) if propios else 0
         calidad = 0.4 * (nota_ref - 6.0)
-        joya = nota_ref >= 6.5 and (
-            (fuente == "FA" and votos_fa and votos_fa < 2000) or
-            (fuente == "TMDb" and votos_t < 300))
+        joya = nota_ref >= 6.5 and not muy_conocida
         if anio and anio < ANEJO_HASTA:
             epoca = BONUS_ANEJO
         elif anio and anio >= RECIENTE_DESDE:
@@ -177,28 +251,44 @@ def main():
         puntos = (contenido + PESO_APOYOS * math.log1p(apoyo) + calidad
                   + (0.3 if joya else 0) + epoca)
 
+        # Explicación: primero los rasgos de la película; el "porque te gustó" solo si es fuerte
         razones = [nombre_rasgo(r, nombres_etiquetas) for a, r in aportes[:3] if a > 0]
-        if c in mejor_motivo:
-            origen = mejor_motivo[c][1]
-            razones.append(f"porque te gustó {fichas.get(origen, ('?',))[0]}")
         if joya:
             razones.append("joya poco conocida")
+        if c in mejor_motivo and mejor_motivo[c][0] >= MOTIVO_MINIMO:
+            origen = mejor_motivo[c][1]
+            razones.append(f"porque te gustó {fichas.get(origen, ('?',))[0]}")
 
         if fuente == "FA":
             nota_txt = f"FA {nota_fa:.1f}".replace(".", ",")
             nota_txt += f" ({votos_fa:,} votos)".replace(",", ".") if votos_fa else ""
         else:
             nota_txt = f"TMDb {nota_t:.1f}".replace(".", ",") + f" ({votos_t} votos)"
-        resultados.append((puntos, c, titulo, anio, pais, nota_txt, razones))
+        lista_directores = [d for d in (directores or "").split(", ") if d]
+        resultados.append((puntos, c, titulo, anio, pais, nota_txt, razones, lista_directores))
 
-    resultados.sort(reverse=True)
-    filtro = f" anteriores a {antes_de}" if antes_de else ""
-    print(f"Tus {CUANTAS} recomendaciones{filtro} (tu nota media: {media:.1f})\n")
+    # Variedad: como mucho una película por director
+    resultados.sort(key=lambda r: r[0], reverse=True)
+    elegidas, usados = [], set()
+    for r in resultados:
+        if set(r[7]) & usados:
+            continue
+        elegidas.append(r)
+        usados |= set(r[7])
+        if len(elegidas) == CUANTAS:
+            break
 
-    for i, (puntos, c, titulo, anio, pais, nota_txt, razones) in enumerate(
-            resultados[:CUANTAS], 1):
+    filtros = []
+    if joyas:
+        filtros.append("joyas poco conocidas")
+    if antes_de:
+        filtros.append(f"anteriores a {antes_de}")
+    detalle = f" ({', '.join(filtros)})" if filtros else ""
+    print(f"Tus {CUANTAS} recomendaciones{detalle} - tu nota media: {media:.1f}\n")
+
+    for i, (puntos, c, titulo, anio, pais, nota_txt, razones, _) in enumerate(elegidas, 1):
         datos = ", ".join(str(x) for x in (anio, pais) if x)
-        print(f"{i:>2}. {titulo} ({datos}) - {nota_txt}")
+        print(f"{i:>2}. {titulo} ({datos}) - {nota_txt}  [{c}]")
         if razones:
             print(f"    Por: {'; '.join(razones)}")
         plataformas = [p for (p,) in bd.execute(
@@ -207,6 +297,8 @@ def main():
         if plataformas:
             print(f"    Ver en: {', '.join(plataformas[:3])}")
         print()
+    
+    mostrar_volver_a_ver(votos, rasgos, afinidad, fichas, cuantas=3)
 
     bd.close()
 
