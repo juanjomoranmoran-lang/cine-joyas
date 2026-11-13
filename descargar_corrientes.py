@@ -6,6 +6,7 @@ Uso:
     python descargar_corrientes.py           -> todas las corrientes
     python descargar_corrientes.py giallo    -> solo las que contengan "giallo"
 """
+from red import Conexion, Frenado
 import random
 import sqlite3
 import sys
@@ -170,38 +171,49 @@ def direccion(tipo, fa_id, pagina):
             {"group-id": fa_id, "orderby": "pos", "chv": "list", "p": pagina})
 
 
-def descargar_corriente(sesion, bd, tipo, fa_id, nombre):
+def descargar_corriente(con, bd, tipo, fa_id, nombre):
     hoy = date.today().isoformat()
     etiqueta = f"{tipo}:{fa_id}"
-    bd.execute("INSERT OR REPLACE INTO etiquetas VALUES (?, ?, ?, ?, ?)",
-               (etiqueta, tipo, fa_id, nombre, hoy))
-    bd.execute("DELETE FROM pelicula_etiqueta WHERE etiqueta_id = ?", (etiqueta,))
-
     print(f"\n{nombre}")
+
     pagina, total, posicion = 1, 1, 0
     while pagina <= total:
         url, parametros = direccion(tipo, fa_id, pagina)
-        r = sesion.get(url, params=parametros, timeout=20)
+        r = con.get(url, params=parametros)        # si nos frenan del todo, lanza Frenado
         if r.status_code != 200:
             print(f"  página {pagina}: código {r.status_code}. Paso a la siguiente corriente.")
-            break
+            return
 
         pelis, total_paginas = leer_listado(r.text)
         if pagina == 1:
+            if not pelis:
+                print("  No he encontrado películas; dejo la corriente como estaba.")
+                return
+            # Solo ahora que sabemos que la descarga funciona, rehacemos la lista
             total = total_paginas
+            bd.execute("INSERT OR REPLACE INTO etiquetas VALUES (?, ?, ?, ?, ?)",
+                       (etiqueta, tipo, fa_id, nombre, hoy))
+            bd.execute("DELETE FROM pelicula_etiqueta WHERE etiqueta_id = ? AND posicion IS NOT NULL",
+                       (etiqueta,))
         if not pelis:
             break
 
         for p in pelis:
             posicion += 1
             bd.execute(GUARDAR_PELICULA, {**p, "hoy": hoy})
-            bd.execute("INSERT OR IGNORE INTO pelicula_etiqueta VALUES (?, ?, ?)",
+            bd.execute("""INSERT INTO pelicula_etiqueta VALUES (?, ?, ?)
+                          ON CONFLICT(pelicula_id, etiqueta_id)
+                          DO UPDATE SET posicion = excluded.posicion""",
                        (p["id"], etiqueta, posicion))
+            for tipo_e, fa_id_e, nombre_e in p["etiquetas"]:
+                otra = f"{tipo_e}:{fa_id_e}"
+                bd.execute("""INSERT OR IGNORE INTO etiquetas (id, tipo, fa_id, nombre, actualizada)
+                              VALUES (?, ?, ?, ?, ?)""", (otra, tipo_e, fa_id_e, nombre_e, hoy))
+                bd.execute("INSERT OR IGNORE INTO pelicula_etiqueta VALUES (?, ?, NULL)",
+                           (p["id"], otra))
         bd.commit()
         print(f"  página {pagina}/{total}: {len(pelis)} películas")
-
         pagina += 1
-        time.sleep(random.uniform(2, 4))  # despacio, sin saturar la web
 
     resumen(bd, etiqueta)
 
@@ -238,12 +250,25 @@ def main():
     bd = sqlite3.connect(RUTA_BD)
     bd.executescript(ESQUEMA_VOTOS)
     bd.executescript(ESQUEMA)
-
-    sesion = requests.Session()
-    sesion.headers.update(CABECERAS)
+    hoy = date.today().isoformat()
+    con = Conexion()
 
     for tipo, fa_id, nombre in elegidas:
-        descargar_corriente(sesion, bd, tipo, fa_id, nombre)
+        # Si ya se descargó hoy, la salto (útil para retomar tras un corte)
+        hecha = bd.execute("""
+            SELECT 1 FROM etiquetas e
+            WHERE e.id = ? AND e.actualizada = ?
+              AND EXISTS (SELECT 1 FROM pelicula_etiqueta pe
+                          WHERE pe.etiqueta_id = e.id AND pe.posicion IS NOT NULL)
+        """, (f"{tipo}:{fa_id}", hoy)).fetchone()
+        if hecha:
+            print(f"\n{nombre}: ya descargada hoy, la salto")
+            continue
+        try:
+            descargar_corriente(con, bd, tipo, fa_id, nombre)
+        except Frenado as e:
+            print(f"\n{e}. Me detengo: vuelve a lanzarlo más tarde y seguirá donde lo dejó.")
+            break
 
     bd.close()
 
