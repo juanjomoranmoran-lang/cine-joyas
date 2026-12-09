@@ -8,7 +8,8 @@ import requests
 
 from descargar_votos import RUTA_BD, ESQUEMA as ESQUEMA_VOTOS
 
-MI_USUARIO = 822686
+import config
+MI_USUARIO = config.mi_usuario()   # tu usuario de FilmAffinity (lo guarda la ventana; ver config.py)
 
 # P480 = número de FilmAffinity, P4947 = TMDb (película),
 # P4983 = TMDb (serie), P345 = IMDb

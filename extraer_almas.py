@@ -1,6 +1,8 @@
 """
 Saca tus almas gemelas de la página guardada desde el navegador
-y las añade a almas.txt, con su nombre y su afinidad según FilmAffinity.
+y las añade a la base de datos (y a almas.txt), con su nombre y su afinidad según FilmAffinity.
+De paso, si aún no estaba configurado, apunta tu usuario de FilmAffinity.
+(Lo mismo se puede hacer desde la ventana: Ajustes > Almas gemelas.)
 
 Uso:  python extraer_almas.py muestras\\almas_gemelas.html
 """
@@ -9,7 +11,8 @@ import re
 import sys
 from pathlib import Path
 
-MI_USUARIO = 822686
+import config
+MI_USUARIO = config.mi_usuario()   # tu usuario de FilmAffinity (lo guarda la ventana; ver config.py)
 ARCHIVO = Path("almas.txt")
 
 
@@ -33,7 +36,7 @@ def leer_almas(html):
     for s in datos.get("soulmates", []):
         usuario = s.get("userData", {})
         uid = s.get("sm_id") or usuario.get("userId")
-        if not uid or uid == MI_USUARIO or usuario.get("deleted"):
+        if not uid or (MI_USUARIO and uid == MI_USUARIO) or usuario.get("deleted"):
             continue
         almas.append({
             "id": int(uid),
@@ -50,10 +53,16 @@ def main():
         print(__doc__)
         return
     html = Path(sys.argv[1]).read_text(encoding="utf-8", errors="ignore")
-    almas = leer_almas(html)
-    if not almas:
+    leido = config.leer_pagina_almas(html)
+    if not leido or not leido[2]:
         print("No he encontrado la lista de almas gemelas en esa página. Adjúntamela y lo miro.")
         return
+    usuario, nombre, almas = leido
+    if not config.mi_usuario():
+        config.guardar("usuario_fa", usuario)
+        config.guardar("nombre_fa", nombre)
+        print(f"Tu usuario de FilmAffinity: {nombre} ({usuario})")
+    config.guardar_almas(almas)
 
     apuntadas = ya_apuntadas()
     nuevas = [a for a in almas if a["id"] not in apuntadas]

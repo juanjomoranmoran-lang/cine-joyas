@@ -1,5 +1,5 @@
 """
-Recomendador, versión 0.7.
+Recomendador, versión 0.18 (sirve para cualquier usuario de FilmAffinity).
 
 Ahora separa el cálculo de la presentación: la función recomendar() devuelve los datos
 y la consola (o la ventana) decide cómo mostrarlos.
@@ -19,13 +19,16 @@ import math
 import random
 import sqlite3
 import sys
+import unicodedata
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
+import diario
 from descargar_votos import RUTA_BD
 
-MI_USUARIO = 822686
+import config
+MI_USUARIO = config.mi_usuario()   # tu usuario de FilmAffinity (lo guarda la ventana; ver config.py)
 CUANTAS = 20
 
 # --- Ajustes a tu gusto ---
@@ -42,6 +45,7 @@ JOYA_MAX_VOTOS_FA = 5000      # en modo joyas, máximo de votos en FilmAffinity.
 JOYA_MAX_VOTOS_TMDB = 500     # ...o en TMDb, si no tenemos la de FilmAffinity
 TIPOS_EXCLUIDOS = {"Interactivo", "Videoclip", "Cortometraje", "Corto", "Episodio"}
 MAX_POR_ALMA = 4              # recomendaciones como mucho por alma gemela cuando es la única que la avala
+REDONDEO_FA = "arriba"        # cómo pasar tu nota con decimales a FilmAffinity: "arriba" o "abajo"
 REENCUENTRO_ANOS = 10         # años desde que votaste con 8 o más
 SEGUNDA_OPORTUNIDAD_ANOS = 8  # años desde que votaste con 6 o menos
 
@@ -55,12 +59,18 @@ ALMAS_NOTA_FAN = 8            # a partir de qué nota consideramos que una pelí
 ALMAS_MINIMO_COMUNES = 5      # películas en común necesarias para fiarse de su afinidad
 
 POSTER_TMDB = "https://image.tmdb.org/t/p/w342"
+FOTO_TMDB = "https://image.tmdb.org/t/p/w185"
+ROLES_ORDEN = ["Dirección", "Guion", "Obra original", "Música", "Fotografía", "Montaje",
+               "Producción", "Reparto"]
+ROLES_RASGO = ("Guion", "Obra original", "Música", "Fotografía")   # además del reparto principal
 MODOS = ("joyas", "volver", "almas", "series", "documentales")
 
 
 def opciones_vacias():
     opciones = {modo: False for modo in MODOS}
     opciones["antes_de"] = None
+    opciones["decada"] = None      # p. ej. 1970 para los años 70
+    opciones["pais"] = None        # tal como lo escribe FilmAffinity: "Italia", "Japón"...
     return opciones
 
 
@@ -68,7 +78,11 @@ def leer_argumentos():
     opciones = opciones_vacias()
     for a in sys.argv[1:]:
         a = a.lower()
-        if a.isdigit():
+        if a.startswith("decada="):
+            opciones["decada"] = int(a.split("=", 1)[1]) // 10 * 10
+        elif a.startswith("pais="):
+            opciones["pais"] = a.split("=", 1)[1]
+        elif a.isdigit():
             opciones["antes_de"] = int(a)
         elif a in MODOS:
             opciones[a] = True
@@ -88,8 +102,28 @@ def cargar_traducciones():
 TRADUCCIONES = cargar_traducciones()
 
 
+def sin_acentos(texto):
+    """'Vértigo' -> 'vertigo', para buscar sin preocuparse de tildes ni mayúsculas."""
+    return "".join(c for c in unicodedata.normalize("NFD", texto or "")
+                   if unicodedata.category(c) != "Mn").lower()
+
+
 def nota_es(valor):
     return f"{valor:.1f}".replace(".", ",")
+
+
+def nota_corta(valor):
+    """7.0 -> '7'   6.5 -> '6,5'"""
+    if valor is None:
+        return "--"
+    return str(int(valor)) if float(valor).is_integer() else nota_es(valor)
+
+
+def nota_para_fa(valor):
+    """La nota entera que corresponde votar en FilmAffinity."""
+    if float(valor).is_integer():
+        return int(valor)
+    return math.ceil(valor) if REDONDEO_FA == "arriba" else math.floor(valor)
 
 
 # ---------------------------------------------------------------------------
@@ -120,25 +154,44 @@ def cargar_rasgos(bd):
     for pid, fecha in bd.execute(
             "SELECT fa_id, fecha FROM tmdb WHERE fecha IS NOT NULL AND fecha <> ''"):
         rasgos[pid].add(f"decada:{int(fecha[:4]) // 10 * 10}")
+    # Guionistas, compositores, directores de fotografía y los tres primeros actores
+    try:
+        marcas = ",".join("?" * len(ROLES_RASGO))
+        for pid, persona in bd.execute(
+                f"SELECT fa_id, persona_id FROM creditos WHERE rol IN ({marcas}) "
+                f"OR (rol = 'Reparto' AND orden < 3)", ROLES_RASGO):
+            rasgos[pid].add(f"persona:{persona}")
+    except sqlite3.OperationalError:
+        pass   # aún no se ha lanzado completar_creditos.py
     return rasgos
+
+
+# TMDb deja en inglés algunos géneros de series
+GENEROS_TMDB = {
+    "Sci-Fi & Fantasy": "Ciencia ficción y fantasía", "Action & Adventure": "Acción y aventura",
+    "War & Politics": "Bélica y política", "Kids": "Infantil", "News": "Noticias",
+    "Reality": "Telerrealidad", "Soap": "Telenovela", "Talk": "Entrevistas",
+}
 
 
 def nombre_rasgo(rasgo, nombres_etiquetas):
     tipo, valor = rasgo.split(":", 1)
     if tipo == "palabra":
         return TRADUCCIONES.get(valor, valor)
-    if tipo in ("tema", "grupo"):
+    if tipo in ("tema", "grupo", "persona"):
         return nombres_etiquetas.get(rasgo, rasgo)
     if tipo == "decada":
         return f"los años {valor[-2:]}" if int(valor) < 2000 else f"los {valor}"
     if tipo == "pais":
         return f"cine de {valor}"
+    if tipo == "genero":
+        return GENEROS_TMDB.get(valor, valor)
     return valor
 
 
 def calcular_perfil(votos, rasgos):
     hoy = date.today()
-    media = sum(n for n, _ in votos.values()) / len(votos)
+    media = sum(n for n, _ in votos.values()) / len(votos) if votos else 6.0
     suma, pesos, cuenta = defaultdict(float), defaultdict(float), defaultdict(int)
 
     for pid, (nota, fecha) in votos.items():
@@ -226,14 +279,24 @@ class Recomendador:
     """Carga los datos una vez y responde rápido a distintas peticiones (útil para la ventana)."""
 
     def __init__(self, ruta=RUTA_BD):
+        # El usuario se lee al crear el recomendador (puede haberse elegido en la bienvenida)
+        global MI_USUARIO
+        config.preparar_tablas(ruta)
+        MI_USUARIO = self.usuario = config.mi_usuario(ruta)
         self.bd = sqlite3.connect(ruta, check_same_thread=False)
         bd = self.bd
-        bd.execute("CREATE TABLE IF NOT EXISTS marcas "
-                   "(pelicula_id INTEGER PRIMARY KEY, marca TEXT, fecha TEXT)")
+        diario.preparar(bd)     # votos y marcas de la aplicación, con su historial
         self.votos = {pid: (nota, fecha) for pid, nota, fecha in bd.execute(
             "SELECT pelicula_id, nota, fecha FROM votos WHERE usuario_id = ?", (MI_USUARIO,))}
+        self.votos_fa = dict((pid, v[0]) for pid, v in self.votos.items())
+        self.locales = self._cargar_votos_locales()
         self.rasgos = cargar_rasgos(bd)
         self.nombres_etiquetas = dict(bd.execute("SELECT id, nombre FROM etiquetas"))
+        try:
+            self.nombres_etiquetas.update(
+                (f"persona:{i}", n) for i, n in bd.execute("SELECT id, nombre FROM personas"))
+        except sqlite3.OperationalError:
+            pass
         self.media, self.afinidad = calcular_perfil(self.votos, self.rasgos)
         self.almas = calcular_almas(bd, self.votos, self.media)
         self.apoyos, self.mejor_motivo, self.titulos_tmdb = calcular_apoyos(
@@ -244,12 +307,84 @@ class Recomendador:
         self.datos_tmdb = {fila[0]: fila[1:] for fila in bd.execute(
             "SELECT fa_id, fecha, nota_tmdb, votos_tmdb, tipo, generos, poster, sinopsis "
             "FROM tmdb")}
+        self.jellyfin = self._cargar_jellyfin()
+
+    # ----- tu biblioteca de Jellyfin -----
+
+    def _cargar_jellyfin(self):
+        """{fa_id: {"jf": id en Jellyfin, "vista": bool, "ultima_vez": fecha}}"""
+        biblioteca = {}
+        try:
+            filas = self.bd.execute(
+                "SELECT fa_id, jf_id, nombre, anio, vista, ultima_vez, tipo FROM jellyfin "
+                "WHERE fa_id IS NOT NULL").fetchall()
+        except sqlite3.OperationalError:
+            return biblioteca          # aún no se ha conectado Jellyfin
+        for fa_id, jf_id, nombre, anio, vista, ultima, tipo in filas:
+            biblioteca[fa_id] = {"jf": jf_id, "vista": bool(vista), "ultima_vez": ultima,
+                                 "serie": tipo == "serie"}
+            if fa_id not in self.fichas and nombre:
+                self.titulos_tmdb.setdefault(fa_id, nombre)
+        return biblioteca
+
+    def paises(self):
+        """Países de las películas que conozco, de más a menos frecuente."""
+        cuenta = defaultdict(int)
+        for titulo, anio, pais, *_ in self.fichas.values():
+            if pais:
+                cuenta[pais] += 1
+        return sorted(cuenta, key=lambda p: (-cuenta[p], p))
+
+    def decadas(self):
+        """Décadas con películas conocidas, de la más antigua a la más reciente."""
+        anios = {f[1] for f in self.fichas.values() if f[1]}
+        anios |= {int(d[0][:4]) for d in self.datos_tmdb.values() if d[0]}
+        return sorted({a // 10 * 10 for a in anios if a >= 1890})
+
+    def pagina_jellyfin(self, filtros=None):
+        """Qué ver de tu biblioteca, qué has visto allí sin votar y tus favoritas a mano."""
+        ids = list(self.jellyfin)
+        por_ver = [p for p in ids if p not in self.votos and not self.jellyfin[p]["vista"]]
+        pelis = [p for p in por_ver if not self.jellyfin[p]["serie"]]
+        series = [p for p in por_ver if self.jellyfin[p]["serie"]]
+        op = opciones_vacias()
+        op.update(filtros or {})
+        recomendadas = self.recomendar(op, cuantas=25, solo=pelis)
+        recomendadas_series = self.recomendar(op, cuantas=12, solo=series)
+
+        sin_votar = [p for p in ids if self.jellyfin[p]["vista"] and p not in self.votos]
+        sin_votar.sort(key=lambda p: self.jellyfin[p]["ultima_vez"] or "", reverse=True)
+
+        hoy = date.today()
+        favoritas = [p for p in ids if p in self.votos and self.votos[p][0] >= 8]
+        favoritas.sort(key=lambda p: (-self.votos[p][0], self.votos[p][1] or ""))
+
+        def con_cuando(p):
+            fila = self._fila(p)
+            fecha = self.votos[p][1]
+            if fecha:
+                anos = hoy.year - int(fecha[:4])
+                fila["cuando"] = f"hace {anos} años" if anos > 1 else None
+            return fila
+
+        try:
+            sin_ficha = self.bd.execute(
+                "SELECT COUNT(*) FROM jellyfin WHERE fa_id IS NULL").fetchone()[0]
+        except sqlite3.OperationalError:
+            sin_ficha = 0
+        return {"total": len(ids) + sin_ficha, "emparejadas": len(ids), "sin_ficha": sin_ficha,
+                "vistas": len([p for p in ids if p in self.votos]),
+                "por_ver": len(por_ver), "recomendadas": recomendadas,
+                "recomendadas_series": recomendadas_series,
+                "sin_votar": [self._fila(p) for p in sin_votar],
+                "favoritas": [con_cuando(p) for p in favoritas[:40]]}
 
     def marcadas(self):
         return {pid for (pid,) in self.bd.execute("SELECT pelicula_id FROM marcas")}
 
     def marcar(self, pid, marca):
         """marca: 'vista' o 'descartar'."""
+        diario.apuntar(self.bd, "marca", pid, marca)
         self.bd.execute("INSERT OR REPLACE INTO marcas VALUES (?, ?, ?)",
                         (pid, marca, date.today().isoformat()))
         self.bd.commit()
@@ -263,11 +398,15 @@ class Recomendador:
         datos = self.datos_tmdb.get(pid)
         return f"{POSTER_TMDB}{datos[5]}" if datos and datos[5] else None
 
-    def recomendar(self, op, cuantas=CUANTAS):
-        """Devuelve una lista de diccionarios con las recomendaciones."""
+    def recomendar(self, op, cuantas=CUANTAS, solo=None):
+        """Devuelve una lista de diccionarios con las recomendaciones.
+        solo: si se indica, ordena solo esas películas (las de un alma gemela, una corriente...)
+        sin filtros de tipo, de nota ni de variedad."""
         almas = self.almas
-        candidatas = ((set(self.fichas) | set(self.apoyos) | set(almas["apoyo"]))
-                      - set(self.votos) - self.marcadas())
+        libre = solo is not None
+        base = set(solo) if libre else (set(self.fichas) | set(self.apoyos) | set(almas["apoyo"]))
+        candidatas = base - set(self.votos) - self.marcadas()
+        pais_buscado = sin_acentos(op.get("pais")) if op.get("pais") else None
         resultados = []
         for c in candidatas:
             titulo, anio, pais, tipo, nota_fa, votos_fa, directores = \
@@ -282,12 +421,17 @@ class Recomendador:
 
             # Películas, series y documentales, cada uno en su lista
             es_serie = tipo_t == "serie" or "serie" in (tipo or "").lower()
-            if es_serie != op["series"]:
-                continue
             es_documental = tipo == "Documental" or "Documental" in (generos_t or "")
-            if not es_serie and es_documental != op["documentales"]:
-                continue
+            if not libre:
+                if es_serie != op["series"]:
+                    continue
+                if not es_serie and es_documental != op["documentales"]:
+                    continue
             if op["antes_de"] and (not anio or anio >= op["antes_de"]):
+                continue
+            if op.get("decada") and (not anio or not op["decada"] <= anio < op["decada"] + 10):
+                continue
+            if pais_buscado and sin_acentos(pais) != pais_buscado:
                 continue
 
             # Nota de referencia: la de FilmAffinity si la hay; si no, la de TMDb rebajada
@@ -295,9 +439,11 @@ class Recomendador:
                 nota_ref, fuente = nota_fa, "FA"
             elif nota_t and votos_t and votos_t >= 50:
                 nota_ref, fuente = nota_t - AJUSTE_TMDB, "TMDb"
+            elif libre:
+                nota_ref, fuente = 6.0, None
             else:
                 continue
-            if nota_ref < NOTA_MINIMA:
+            if nota_ref < NOTA_MINIMA and not libre:
                 continue
 
             muy_conocida = ((fuente == "FA" and votos_fa and votos_fa >= JOYA_MAX_VOTOS_FA) or
@@ -310,10 +456,10 @@ class Recomendador:
                              reverse=True)
             apoyo = self.apoyos.get(c, 0)
             apoyo_almas = almas["apoyo"].get(c, 0)
-            if not aportes and not apoyo and not apoyo_almas:
+            if not aportes and not apoyo and not apoyo_almas and not libre:
                 continue
             # Lo que solo conocemos por TMDb necesita un aval: un alma gemela o una favorita muy parecida
-            if (fuente == "TMDb" and not apoyo_almas
+            if (fuente == "TMDb" and not apoyo_almas and not libre
                     and self.mejor_motivo.get(c, (0,))[0] < 2 * MOTIVO_MINIMO):
                 continue
 
@@ -347,23 +493,27 @@ class Recomendador:
             if fuente == "FA":
                 nota_txt = f"FA {nota_es(nota_fa)}"
                 nota_txt += f" ({votos_fa:,} votos)".replace(",", ".") if votos_fa else ""
-            else:
+            elif fuente == "TMDb":
                 nota_txt = f"TMDb {nota_es(nota_t)} ({votos_t} votos)"
+            else:
+                nota_txt = None
 
             resultados.append({
                 "puntos": puntos, "id": c, "titulo": titulo, "anio": anio, "pais": pais,
                 "nota_txt": nota_txt, "razones": razones, "sinopsis": sinopsis,
+                "nota_fa": nota_fa, "votos_fa": votos_fa,
                 "directores": [d for d in (directores or "").split(", ") if d],
                 "solo_alma": fans[0][2] if len(fans) == 1 else None,
+                "jellyfin": self.jellyfin.get(c, {}).get("jf"),
             })
 
         # Variedad: como mucho una por director, y un máximo por alma gemela cuando avala sola
         resultados.sort(key=lambda r: r["puntos"], reverse=True)
         elegidas, usados, por_alma = [], set(), defaultdict(int)
         for r in resultados:
-            if set(r["directores"]) & usados:
+            if not libre and set(r["directores"]) & usados:
                 continue
-            if r["solo_alma"] and por_alma[r["solo_alma"]] >= MAX_POR_ALMA:
+            if not libre and r["solo_alma"] and por_alma[r["solo_alma"]] >= MAX_POR_ALMA:
                 continue
             r["plataformas"] = self.plataformas(r["id"])
             r["poster"] = self.poster(r["id"])
@@ -450,12 +600,14 @@ class Recomendador:
 
         # Géneros, temas y grupos de FilmAffinity; si no hay géneros, los de TMDb
         generos, temas, grupos = [], [], []
-        for tipo_e, nombre in bd.execute(
-                "SELECT e.tipo, e.nombre FROM pelicula_etiqueta pe "
+        for eid, tipo_e, nombre in bd.execute(
+                "SELECT e.id, e.tipo, e.nombre FROM pelicula_etiqueta pe "
                 "JOIN etiquetas e ON e.id = pe.etiqueta_id WHERE pe.pelicula_id = ?", (pid,)):
-            {"genero": generos, "tema": temas, "grupo": grupos}.get(tipo_e, temas).append(nombre)
+            destino = {"genero": generos, "tema": temas, "grupo": grupos}.get(tipo_e, temas)
+            destino.append({"id": eid, "nombre": nombre})
         if not generos and generos_t:
-            generos = generos_t.split(", ")
+            generos = [{"id": f"tmdbgen:{g}", "nombre": GENEROS_TMDB.get(g, g)}
+                       for g in generos_t.split(", ")]
         palabras = [TRADUCCIONES.get(p, p) for (p,) in bd.execute(
             "SELECT palabra FROM tmdb_palabras WHERE fa_id = ?", (pid,))]
 
@@ -471,8 +623,8 @@ class Recomendador:
         fila = bd.execute("SELECT marca FROM marcas WHERE pelicula_id = ?", (pid,)).fetchone()
         marca = fila[0] if fila else None
 
-        almas = [{"nombre": nombre, "nota": nota} for nombre, nota in bd.execute(
-            "SELECT COALESCE(a.nombre, 'usuario ' || v.usuario_id), v.nota "
+        almas = [{"id": uid, "nombre": nombre, "nota": nota} for uid, nombre, nota in bd.execute(
+            "SELECT v.usuario_id, COALESCE(a.nombre, 'usuario ' || v.usuario_id), v.nota "
             "FROM votos v LEFT JOIN almas a ON a.usuario_id = v.usuario_id "
             "WHERE v.pelicula_id = ? AND v.usuario_id <> ? ORDER BY v.nota DESC",
             (pid, MI_USUARIO))]
@@ -501,8 +653,27 @@ class Recomendador:
 
         if not anio and fecha_t:
             anio = int(fecha_t[:4])
+        personas, productoras = defaultdict(list), []
+        try:
+            for persona, nombre, rol, personaje in bd.execute(
+                    "SELECT c.persona_id, p.nombre, c.rol, c.personaje FROM creditos c "
+                    "JOIN personas p ON p.id = c.persona_id WHERE c.fa_id = ? "
+                    "ORDER BY c.orden", (pid,)):
+                personas[rol].append({"id": persona, "nombre": nombre, "personaje": personaje})
+            productoras = [{"id": i, "nombre": n} for i, n in bd.execute(
+                "SELECT pr.id, pr.nombre FROM pelicula_productora pp "
+                "JOIN productoras pr ON pr.id = pp.productora_id WHERE pp.fa_id = ?", (pid,))]
+        except sqlite3.OperationalError:
+            pass
+
         return {
-            "id": pid, "titulo": titulo or self.titulos_tmdb.get(pid) or f"Película {pid}",
+            "voto": self.estado_voto(pid),
+            "personas": {rol: personas[rol] for rol in ROLES_ORDEN if personas.get(rol)},
+            "productoras": productoras,
+            "saga": self.saga(pid), "relaciones": self.relaciones(pid),
+            "id": pid,
+            "titulo": titulo or self.titulos_tmdb.get(pid) or self._titulo_wikidata(pid)
+                      or f"Película {pid}",
             "titulo_original": titulo_original, "anio": anio, "pais": pais,
             "duracion": duracion, "tipo": tipo,
             "directores": directores, "guion": guion, "musica": musica,
@@ -513,7 +684,369 @@ class Recomendador:
             "almas": almas, "donde": dict(donde), "parecidas": parecidas,
             "poster": self.poster(pid),
             "url": f"https://www.filmaffinity.com/es/film{pid}.html",
+            "jellyfin": self.jellyfin.get(pid, {}).get("jf"),
         }
+
+    def buscar(self, texto, limite=60):
+        """Busca por título (en español u original), director o reparto."""
+        consulta = sin_acentos(texto).strip()
+        if len(consulta) < 2:
+            return []
+        if not hasattr(self, "_indice"):
+            originales = dict(self.bd.execute(
+                "SELECT fa_id, titulo_original FROM tmdb WHERE titulo_original IS NOT NULL"))
+            personas = {pid: f"{d or ''}, {r or ''}" for pid, d, r in self.bd.execute(
+                "SELECT id, directores, reparto FROM peliculas")}
+            ids = set(self.fichas) | set(self.titulos_tmdb)
+            self._indice = []
+            for pid in ids:
+                titulo = self.fichas.get(pid, (None,))[0] or self.titulos_tmdb.get(pid)
+                if titulo:
+                    self._indice.append((pid, titulo, sin_acentos(titulo),
+                                         sin_acentos(originales.get(pid)),
+                                         sin_acentos(personas.get(pid))))
+
+        encontradas = []
+        for pid, titulo, normal, original, gente in self._indice:
+            original = original or ""
+            if normal.startswith(consulta) or original.startswith(consulta):
+                orden = 0          # el título empieza por lo buscado
+            elif consulta in normal or consulta in original:
+                orden = 1          # el título lo contiene
+            elif consulta in gente:
+                orden = 2          # lo ha dirigido o sale en el reparto
+            else:
+                continue
+            ficha = self.fichas.get(pid, (None,) * 7)
+            popularidad = ficha[5] or (self.datos_tmdb.get(pid, (None,) * 7)[2] or 0)
+            encontradas.append((orden, -(popularidad or 0), pid, titulo))
+        encontradas.sort()
+
+        resultados = []
+        for _, _, pid, titulo in encontradas[:limite]:
+            _, anio, pais, tipo, nota_fa, votos_fa, directores = self.fichas.get(pid, (None,) * 7)
+            fecha_t = self.datos_tmdb.get(pid, (None,) * 7)[0]
+            if not anio and fecha_t:
+                anio = int(fecha_t[:4])
+            resultados.append({
+                "id": pid, "titulo": titulo, "anio": anio, "pais": pais,
+                "directores": directores,
+                "nota_txt": f"FA {nota_es(nota_fa)}" if nota_fa else None,
+                "tu_nota": self.votos.get(pid, (None,))[0],
+                "poster": self.poster(pid),
+            })
+        return resultados
+
+    # ----- sagas, almas gemelas y etiquetas -----
+
+    def saga(self, pid):
+        """La colección de TMDb a la que pertenece la película, en orden, si la hay."""
+        try:
+            fila = self.bd.execute(
+                "SELECT c.id, c.nombre FROM tmdb_coleccion tc "
+                "JOIN colecciones c ON c.id = tc.coleccion_id WHERE tc.fa_id = ?",
+                (pid,)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if not fila:
+            return None
+        coleccion, nombre = fila
+        partes = []
+        for tmdb_id, titulo, fecha, poster, fa_id in self.bd.execute(
+                "SELECT p.tmdb_id, p.titulo, p.fecha, p.poster, c.fa_id "
+                "FROM coleccion_partes p "
+                "LEFT JOIN correspondencias c ON c.tmdb_pelicula = p.tmdb_id "
+                "WHERE p.coleccion_id = ? GROUP BY p.tmdb_id "
+                "ORDER BY COALESCE(NULLIF(p.fecha, ''), '9999')",
+                (coleccion,)):
+            if fa_id:
+                titulo = self.fichas.get(fa_id, (None,))[0] or titulo
+            partes.append({
+                "id": fa_id, "titulo": titulo,
+                "anio": int(fecha[:4]) if fecha else None,
+                "poster": f"{POSTER_TMDB}{poster}" if poster else None,
+                "tu_nota": self.votos.get(fa_id, (None,))[0] if fa_id else None,
+                "actual": fa_id == pid,
+            })
+        return {"nombre": nombre, "partes": partes} if len(partes) > 1 else None
+
+    def _fila(self, pid):
+        """Datos breves de una película, para listas compactas."""
+        titulo, anio, pais, tipo, nota_fa, votos_fa, directores = \
+            self.fichas.get(pid, (None,) * 7)
+        fecha_t = self.datos_tmdb.get(pid, (None,) * 7)[0]
+        if not anio and fecha_t:
+            anio = int(fecha_t[:4])
+        return {
+            "id": pid, "titulo": titulo or self.titulos_tmdb.get(pid) or f"Película {pid}",
+            "anio": anio, "pais": pais, "directores": directores,
+            "nota_txt": f"FA {nota_es(nota_fa)}" if nota_fa else None,
+            "tu_nota": self.votos.get(pid, (None,))[0],
+            "poster": self.poster(pid),
+            "jellyfin": self.jellyfin.get(pid, {}).get("jf"),
+        }
+
+    def _vistas(self, ids):
+        """Las películas de la lista que has votado, de tu mejor nota a la peor."""
+        vistas = [pid for pid in ids if pid in self.votos]
+        vistas.sort(key=lambda p: (-self.votos[p][0], self.fichas.get(p, (None, 0))[1] or 0))
+        return [self._fila(p) for p in vistas]
+
+    def pagina_alma(self, uid):
+        almas = self.almas
+        sus = {pid: nota for pid, nota in self.bd.execute(
+            "SELECT pelicula_id, nota FROM votos WHERE usuario_id = ?", (uid,))}
+        favoritas = [p for p, n in sus.items() if n >= ALMAS_NOTA_FAN]
+        op = opciones_vacias()
+        recomendadas = self.recomendar(op, cuantas=40, solo=favoritas)
+        for r in recomendadas:
+            r["su_nota"] = sus[r["id"]]
+
+        comunes = [p for p in favoritas if p in self.votos]
+        coincidencias = sorted((p for p in comunes if self.votos[p][0] >= 8),
+                               key=lambda p: -(sus[p] + self.votos[p][0]))
+        discrepancias = sorted((p for p in comunes if self.votos[p][0] <= 5),
+                               key=lambda p: self.votos[p][0])
+
+        def con_su_nota(p):
+            fila = self._fila(p)
+            fila["su_nota"] = sus[p]
+            return fila
+
+        return {
+            "id": uid, "nombre": nombre_alma(almas, uid),
+            "afinidad": almas["afinidad"].get(uid), "tu_media": almas["tu_media"].get(uid),
+            "comunes": len(comunes), "favoritas": len(favoritas),
+            "recomendadas": recomendadas,
+            "coincidencias": [con_su_nota(p) for p in coincidencias[:30]],
+            "discrepancias": [con_su_nota(p) for p in discrepancias[:15]],
+            "url": f"https://www.filmaffinity.com/es/userratings.php?user_id={uid}",
+        }
+
+    def pagina_etiqueta(self, eid, nombre=None):
+        """Un género, tema, corriente o grupo: lo que te falta ordenado para ti y lo que has visto."""
+        if eid.startswith("tmdbgen:"):
+            genero = eid.split(":", 1)[1]
+            ids = [p for (p,) in self.bd.execute(
+                "SELECT fa_id FROM tmdb WHERE ', ' || generos || ', ' LIKE ?",
+                (f"%, {genero}, %",))]
+            url = None
+            nombre = nombre or genero
+        else:
+            ids = [p for (p,) in self.bd.execute(
+                "SELECT pelicula_id FROM pelicula_etiqueta WHERE etiqueta_id = ?", (eid,))]
+            fila = self.bd.execute("SELECT nombre, tipo, fa_id FROM etiquetas WHERE id = ?",
+                                   (eid,)).fetchone()
+            nombre = nombre or (fila[0] if fila else eid)
+            tipo, fa_id = (fila[1], fila[2]) if fila else (None, None)
+            url = {"tema": f"https://www.filmaffinity.com/es/movietopic.php?topic={fa_id}",
+                   "grupo": f"https://www.filmaffinity.com/es/movie-group.php?group-id={fa_id}",
+                   "genero": f"https://www.filmaffinity.com/es/moviegenre.php?genre={fa_id}",
+                   }.get(tipo)
+        vistas = self._vistas(ids)
+        media = (sum(v["tu_nota"] for v in vistas) / len(vistas)) if vistas else None
+        return {
+            "id": eid, "nombre": nombre, "total": len(ids), "vistas": vistas,
+            "tu_media": media, "url": url,
+            "recomendadas": self.recomendar(opciones_vacias(), cuantas=40, solo=ids),
+        }
+
+    def _titulo_wikidata(self, pid):
+        try:
+            fila = self.bd.execute(
+                "SELECT titulo_otra FROM relaciones WHERE otra_id = ? AND titulo_otra IS NOT NULL "
+                "UNION SELECT titulo FROM relaciones WHERE pelicula_id = ? AND titulo IS NOT NULL "
+                "UNION SELECT titulo FROM series_wd WHERE pelicula_id = ? AND titulo IS NOT NULL "
+                "LIMIT 1", (pid, pid, pid)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        return fila[0] if fila else None
+
+    def _mini(self, pid, titulo=None, relacion=None):
+        """Lo mínimo para mostrar una película relacionada en una tira de pósters."""
+        f = self._fila(pid)
+        if f["titulo"].startswith("Película ") and titulo:
+            f["titulo"] = titulo
+        f["relacion"] = relacion
+        f["vista"] = pid in self.votos
+        return f
+
+    def relaciones(self, pid):
+        """Precuelas, secuelas, remakes, adaptaciones y series de películas (de Wikidata)."""
+        grupos = []
+        try:
+            consultas = [
+                ("Anterior", "SELECT otra_id, titulo_otra FROM relaciones "
+                             "WHERE pelicula_id = ? AND tipo = 'sigue_a'"),
+                ("Continuación", "SELECT pelicula_id, titulo FROM relaciones "
+                                 "WHERE otra_id = ? AND tipo = 'sigue_a'"),
+                ("Basada en", "SELECT otra_id, titulo_otra FROM relaciones "
+                              "WHERE pelicula_id = ? AND tipo = 'basada_en'"),
+                ("Versión o remake", "SELECT pelicula_id, titulo FROM relaciones "
+                                     "WHERE otra_id = ? AND tipo = 'basada_en'"),
+            ]
+            vistos = {pid}
+            peliculas = []
+            for nombre, sql in consultas:
+                for otra, titulo in self.bd.execute(sql, (pid,)):
+                    if otra not in vistos:
+                        vistos.add(otra)
+                        peliculas.append(self._mini(otra, titulo, nombre))
+            if peliculas:
+                grupos.append({"nombre": "Precuelas, secuelas y versiones",
+                               "peliculas": peliculas})
+
+            for serie, nombre in self.bd.execute(
+                    "SELECT serie, nombre FROM series_wd WHERE pelicula_id = ?", (pid,)):
+                miembros = [self._mini(o, t) for o, t in self.bd.execute(
+                    "SELECT pelicula_id, titulo FROM series_wd WHERE serie = ?", (serie,))]
+                miembros.sort(key=lambda m: m["anio"] or 9999)
+                for m in miembros:
+                    m["actual"] = m["id"] == pid
+                if len(miembros) > 1:
+                    grupos.append({"nombre": nombre or "Serie de películas",
+                                   "peliculas": miembros})
+        except sqlite3.OperationalError:
+            pass   # aún no se ha lanzado relaciones_wikidata.py
+        return grupos
+
+    # ----- personas y productoras -----
+
+    def _pagina_lista(self, ids):
+        """Lo común a las páginas de persona y productora."""
+        vistas = self._vistas(ids)
+        media = (sum(v["tu_nota"] for v in vistas) / len(vistas)) if vistas else None
+        return {"total": len(set(ids)), "vistas": vistas, "tu_media": media,
+                "recomendadas": self.recomendar(opciones_vacias(), cuantas=40, solo=ids)}
+
+    def pagina_persona(self, persona):
+        fila = self.bd.execute("SELECT nombre, foto FROM personas WHERE id = ?",
+                               (persona,)).fetchone()
+        nombre, foto = fila if fila else (f"Persona {persona}", None)
+        roles = defaultdict(set)
+        for fa_id, rol in self.bd.execute(
+                "SELECT fa_id, rol FROM creditos WHERE persona_id = ?", (persona,)):
+            roles[rol].add(fa_id)
+        ids = list({p for conjunto in roles.values() for p in conjunto})
+        pagina = self._pagina_lista(ids)
+        pagina.update({
+            "id": persona, "nombre": nombre,
+            "foto": f"{FOTO_TMDB}{foto}" if foto else None,
+            "roles": [(rol, len(roles[rol])) for rol in ROLES_ORDEN if roles.get(rol)],
+            "url": f"https://www.themoviedb.org/person/{persona}?language=es",
+        })
+        return pagina
+
+    def pagina_productora(self, productora):
+        fila = self.bd.execute("SELECT nombre, pais FROM productoras WHERE id = ?",
+                               (productora,)).fetchone()
+        nombre, pais = fila if fila else (f"Productora {productora}", None)
+        ids = [p for (p,) in self.bd.execute(
+            "SELECT fa_id FROM pelicula_productora WHERE productora_id = ?", (productora,))]
+        pagina = self._pagina_lista(ids)
+        pagina.update({"id": productora, "nombre": nombre, "pais": pais,
+                       "url": f"https://www.themoviedb.org/company/{productora}?language=es"})
+        return pagina
+
+    def buscar_personas(self, texto, limite=8):
+        """Personas cuyo nombre contiene lo buscado, de las que más películas tenemos primero."""
+        consulta = sin_acentos(texto).strip()
+        if len(consulta) < 3:
+            return []
+        if not hasattr(self, "_indice_personas"):
+            self._indice_personas = []
+            try:
+                filas = self.bd.execute("""
+                    SELECT p.id, p.nombre, p.foto, COUNT(DISTINCT c.fa_id),
+                           (SELECT rol FROM creditos c2 WHERE c2.persona_id = p.id
+                            GROUP BY rol ORDER BY COUNT(*) DESC LIMIT 1)
+                    FROM personas p JOIN creditos c ON c.persona_id = p.id
+                    GROUP BY p.id
+                """).fetchall()
+            except sqlite3.OperationalError:
+                filas = []
+            for pid, nombre, foto, n, rol in filas:
+                self._indice_personas.append((pid, nombre, sin_acentos(nombre), foto, n, rol))
+        encontradas = []
+        for pid, nombre, normal, foto, n, rol in self._indice_personas:
+            if consulta in normal:
+                empieza = normal.startswith(consulta)
+                encontradas.append((not empieza, -n, pid, nombre, foto, rol))
+        encontradas.sort()
+        return [{"id": pid, "nombre": nombre, "rol": rol, "peliculas": -n,
+                 "foto": f"{FOTO_TMDB}{foto}" if foto else None}
+                for _, n, pid, nombre, foto, rol in encontradas[:limite]]
+
+    # ----- tus votos desde la aplicación -----
+
+    def _cargar_votos_locales(self):
+        """Tus votos con decimales. Ganan a los de FilmAffinity salvo que allí hayas
+        cambiado de opinión después (una diferencia de un punto o más)."""
+        self.bd.execute("CREATE TABLE IF NOT EXISTS votos_locales "
+                        "(pelicula_id INTEGER PRIMARY KEY, nota REAL, fecha TEXT)")
+        locales = {}
+        for pid, nota, fecha in self.bd.execute(
+                "SELECT pelicula_id, nota, fecha FROM votos_locales"):
+            en_fa = self.votos_fa.get(pid)
+            if en_fa is not None and abs(en_fa - nota) >= 1:
+                continue        # en la web pusiste otra nota: manda la de FilmAffinity
+            locales[pid] = nota
+            self.votos[pid] = (nota, fecha)
+        return locales
+
+    def votar(self, pid, nota):
+        hoy = date.today().isoformat()
+        diario.apuntar(self.bd, "voto", pid, nota)
+        self.bd.execute("INSERT OR REPLACE INTO votos_locales VALUES (?, ?, ?)",
+                        (pid, nota, hoy))
+        self.bd.execute("DELETE FROM marcas WHERE pelicula_id = ?", (pid,))
+        self.bd.commit()
+        self.locales[pid] = nota
+        self.votos[pid] = (nota, hoy)
+
+    def cerrar(self):
+        try:
+            self.bd.close()
+        except Exception:
+            pass
+
+    def borrar_voto(self, pid):
+        diario.apuntar(self.bd, "voto", pid, None)
+        self.bd.execute("DELETE FROM votos_locales WHERE pelicula_id = ?", (pid,))
+        self.bd.commit()
+        self.locales.pop(pid, None)
+        if pid in self.votos_fa:
+            fila = self.bd.execute("SELECT nota, fecha FROM votos WHERE usuario_id = ? "
+                                   "AND pelicula_id = ?", (MI_USUARIO, pid)).fetchone()
+            self.votos[pid] = tuple(fila)
+        else:
+            self.votos.pop(pid, None)
+
+    def votos_pendientes_fa(self):
+        """Lo que has votado en la aplicación y aún falta votar (o corregir) en FilmAffinity."""
+        pendientes = []
+        for pid in self.locales:
+            v = self.estado_voto(pid)
+            if v["pendiente_fa"]:
+                fila = self._fila(pid)
+                fila.update({"para_fa": v["para_fa"], "en_fa": v["en_fa"],
+                             "url": f"https://www.filmaffinity.com/es/film{pid}.html",
+                             "fecha_voto": self.votos[pid][1]})
+                pendientes.append(fila)
+        pendientes.sort(key=lambda f: f["fecha_voto"] or "", reverse=True)
+        return pendientes
+
+    def estado_voto(self, pid):
+        """Tu nota y si coincide con la de FilmAffinity."""
+        nota = self.votos.get(pid, (None,))[0]
+        en_fa = self.votos_fa.get(pid)
+        local = pid in self.locales
+        # Si en FilmAffinity ya tienes una de las dos notas enteras más cercanas, vale
+        compatibles = {math.floor(nota), math.ceil(nota)} if nota is not None else set()
+        pendiente = local and (en_fa is None or en_fa not in compatibles)
+        return {"nota": nota, "en_fa": en_fa, "local": local,
+                "para_fa": nota_para_fa(nota) if nota is not None else None,
+                "pendiente_fa": pendiente}
 
     def lista_almas(self):
         almas = self.almas
@@ -563,6 +1096,10 @@ def main():
         filtros.append("joyas poco conocidas")
     if op["antes_de"]:
         filtros.append(f"anteriores a {op['antes_de']}")
+    if op["decada"]:
+        filtros.append(f"años {op['decada'] % 100:02d}")
+    if op["pais"]:
+        filtros.append(f"de {op['pais']}")
     detalle = f" ({', '.join(filtros)})" if filtros else ""
     print(f"Tus {CUANTAS} recomendaciones{detalle} - tu nota media: {rec.media:.1f}\n")
 

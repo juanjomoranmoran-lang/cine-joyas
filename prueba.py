@@ -10,7 +10,8 @@ CABECERAS = {
     "Accept-Language": "es-ES,es;q=0.9",
 }
 
-parametros = {"user_id": "822686", "p": 1, "orderby": "rating-date", "chv": "list"}
+import config
+parametros = {"user_id": str(config.usuario_o_salir()), "p": 1, "orderby": "rating-date", "chv": "list"}
 
 respuesta = requests.get(URL, params=parametros, headers=CABECERAS, timeout=20)
 print("Código de respuesta:", respuesta.status_code)

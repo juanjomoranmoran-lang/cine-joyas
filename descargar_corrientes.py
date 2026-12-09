@@ -20,7 +20,8 @@ from bs4 import BeautifulSoup
 # Reutilizamos lo que ya funciona en el descargador de votos
 from descargar_votos import CABECERAS, RUTA_BD, ESQUEMA as ESQUEMA_VOTOS, a_numero, poster_mediano
 
-MI_USUARIO = 822686
+import config
+MI_USUARIO = config.mi_usuario()   # tu usuario de FilmAffinity (lo guarda la ventana; ver config.py)
 
 # (tipo, número en FilmAffinity, nombre). Añade o quita las que quieras.
 CORRIENTES = [

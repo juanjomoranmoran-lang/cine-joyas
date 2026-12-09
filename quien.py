@@ -11,7 +11,8 @@ import sys
 from descargar_votos import RUTA_BD
 from marcar import buscar, sin_acentos, titulo_y_anio
 
-MI_USUARIO = 822686
+import config
+MI_USUARIO = config.mi_usuario()   # tu usuario de FilmAffinity (lo guarda la ventana; ver config.py)
 
 
 def main():

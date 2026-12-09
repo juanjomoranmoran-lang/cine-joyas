@@ -2,7 +2,7 @@
 Descarga todas las votaciones de un usuario de FilmAffinity
 y las guarda en una base de datos SQLite local.
 
-Uso:  python descargar_votos.py 822686
+Uso:  python descargar_votos.py [NÚMERO DE USUARIO]   (sin número: el tuyo)
 """
 import random
 import re
@@ -161,11 +161,20 @@ def ya_conocidos(bd, usuario_id, votos):
     return True
 
 
-def descargar_lista(con, bd, usuario_id, favoritas, filtro=None, nota_corte=7, desde=None):
+def descargar_lista(con, bd, usuario_id, favoritas, filtro=None, nota_corte=7, desde=None,
+                    primera=1, progreso=None, completa=False, al_guardar=None):
     """Descarga una lista de votos. Devuelve cuántos ha leído.
-    desde: fecha 'AAAA-MM-DD'; si se indica, solo trae los votos de esa fecha en adelante."""
+    desde: fecha 'AAAA-MM-DD'; si se indica, solo trae los votos de esa fecha en adelante.
+    primera: página por la que empezar (para continuar una descarga a medias).
+    progreso: si se da un diccionario, al terminar queda en progreso["pagina"] la página por
+    la que habría que seguir, o None si la lista se ha leído hasta el final.
+    completa: no parar al encontrar una página ya conocida (primera descarga, o una que
+    se cortó a medias).
+    al_guardar: función a la que se avisa con el número de cada página guardada."""
     orden = "rating" if favoritas else "rating-date"
-    pagina, total, leidos = 1, 1, 0
+    pagina, total, leidos = primera, primera, 0
+    if progreso is not None:
+        progreso["pagina"] = None
     while pagina <= total:
         parametros = {"user_id": usuario_id, "p": pagina, "orderby": orden, "chv": "list"}
         if filtro:
@@ -176,8 +185,8 @@ def descargar_lista(con, bd, usuario_id, favoritas, filtro=None, nota_corte=7, d
             break
 
         votos, total_paginas = leer_pagina(r.text)
-        if pagina == 1:
-            total = total_paginas
+        if pagina == primera:
+            total = max(total_paginas, primera)
             if not votos:
                 print("  No veo ningún voto en esta lista.")
                 break
@@ -200,17 +209,21 @@ def descargar_lista(con, bd, usuario_id, favoritas, filtro=None, nota_corte=7, d
             continue
 
         # Actualización incremental: si ya teníamos toda la página, estamos al día
-        if not favoritas and ya_conocidos(bd, usuario_id, votos):
+        if not favoritas and not completa and ya_conocidos(bd, usuario_id, votos):
             print("  Al día: no hay votos nuevos a partir de aquí.")
             break
 
         cambios = guardar(bd, usuario_id, votos)
         leidos += len(votos)
+        if al_guardar:
+            al_guardar(pagina)
         aviso = f" ({cambios} notas cambiadas)" if cambios else ""
         print(f"  Página {pagina}/{total}: {len(votos)} votos{aviso}")
 
         if favoritas and min(v["nota"] for v in votos) < nota_corte:
             print(f"  Ya hemos bajado del {nota_corte}: paro aquí.")
+            if progreso is not None:
+                progreso["pagina"] = pagina
             break
         pagina += 1
     return leidos
@@ -221,7 +234,9 @@ def main():
     from red import Conexion, Frenado
 
     argumentos = [a.lower() for a in sys.argv[1:]]
-    usuario_id = int(argumentos[0]) if argumentos and argumentos[0].isdigit() else 822686
+    import config
+    usuario_id = (int(argumentos[0]) if argumentos and argumentos[0].isdigit()
+                  else config.usuario_o_salir())
     favoritas = "favoritas" in argumentos
 
     RUTA_BD.parent.mkdir(exist_ok=True)

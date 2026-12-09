@@ -9,7 +9,8 @@ from pathlib import Path
 
 from descargar_votos import RUTA_BD
 
-MI_USUARIO = 822686
+import config
+MI_USUARIO = config.mi_usuario()   # tu usuario de FilmAffinity (lo guarda la ventana; ver config.py)
 TRADUCCIONES = Path("traducciones.csv")
 
 
