@@ -1306,6 +1306,13 @@ def main(page: ft.Page):
             return None
 
     def buscar_nombre(nombre):
+        # Si la persona está en la base de datos, se abre su página (y la flecha atrás
+        # sigue funcionando); si no, se buscan sus películas
+        clave = sin_acentos(nombre).replace("-", " ").split()
+        for p in estado["rec"].buscar_personas(nombre) if estado["rec"] else []:
+            if sin_acentos(p["nombre"]).replace("-", " ").split() == clave:
+                ir(abrir_persona, p["id"])
+                return
         buscador.value = nombre
         buscador.update()
         buscar(nombre)

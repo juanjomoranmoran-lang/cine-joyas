@@ -202,27 +202,48 @@ def puentes(rec, eid, lista_vecinas, cuantos=6):
     return salida
 
 
+def _es_serie(rec, pid):
+    tipo = (rec.fichas.get(pid) or (None,) * 7)[3]
+    tipo_t = (rec.datos_tmdb.get(pid) or (None,) * 7)[3]
+    return tipo_t == "serie" or "serie" in (tipo or "").lower()
+
+
+def _clave_nombre(nombre):
+    """«Jean-Pierre Melville» y «Jean Pierre Melville» son la misma persona."""
+    return " ".join(R.sin_acentos(nombre).replace("-", " ").replace(".", " ").split())
+
+
 def nombres_clave(rec, eid, cuantos=8):
     """Directores y demás nombres que más se repiten en la corriente.
     [{nombre, persona (id o None), cuantas, rol}]"""
     pelis = miembros(rec, eid)
-    directores = Counter()
+    directores, como_se_escribe = Counter(), {}
     for pid in pelis:
         for d in (rec.fichas.get(pid, (None,) * 7)[6] or "").split(", "):
             if d:
-                directores[d] += 1
+                clave = _clave_nombre(d)
+                directores[clave] += 1
+                como_se_escribe.setdefault(clave, d)
     otros = Counter()
     for pid in pelis:
         for r in rec.rasgos.get(pid, ()):
             if r.startswith("persona:"):
                 otros[r] += 1
-    salida = [{"nombre": d, "persona": None, "cuantas": n, "rol": "Dirección"}
+    # El id de persona (para abrir su página) de quien también aparece entre los rasgos
+    ids = {}
+    for r in otros:
+        nom = rec.nombres_etiquetas.get(r)
+        if nom:
+            ids.setdefault(_clave_nombre(nom), int(r.split(":", 1)[1]))
+    salida = [{"nombre": como_se_escribe[d], "persona": ids.get(d), "cuantas": n,
+               "rol": "Dirección"}
               for d, n in directores.most_common(cuantos) if n >= 2]
-    ya = {s["nombre"] for s in salida}
+    ya = {_clave_nombre(s["nombre"]) for s in salida}
     for r, n in otros.most_common(cuantos * 2):
         nom = rec.nombres_etiquetas.get(r)
-        if n < 2 or not nom or nom in ya:
+        if n < 2 or not nom or _clave_nombre(nom) in ya:
             continue
+        ya.add(_clave_nombre(nom))
         salida.append({"nombre": nom, "persona": int(r.split(":", 1)[1]), "cuantas": n,
                        "rol": None})
         if len(salida) >= cuantos * 2:
@@ -317,6 +338,10 @@ def maraton(rec, eid, nueva=False, orden=None):
     if nueva or not guardada or not guardada.get("ids"):
         pelis = miembros(rec, eid)
         anteriores = set((guardada or {}).get("ids", [])) if nueva else set()
+        # Una maratón es de películas: las series solo entran si no hay bastantes películas
+        solo_pelis = {p for p in pelis if not _es_serie(rec, p)}
+        if len(solo_pelis) >= 3:
+            pelis = solo_pelis
         candidatas = rec.recomendar(R.opciones_vacias(), cuantas=24, solo=pelis - anteriores)
         if len(candidatas) < 3 and anteriores:          # se acabaron: vuelve a empezar
             candidatas = rec.recomendar(R.opciones_vacias(), cuantas=24, solo=pelis)
