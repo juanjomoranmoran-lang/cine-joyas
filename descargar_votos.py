@@ -238,7 +238,8 @@ def descargar_lista(con, bd, usuario_id, favoritas, filtro=None, nota_corte=7, d
         if favoritas and min(v["nota"] for v in votos) < nota_corte:
             print(f"  Ya hemos bajado del {nota_corte}: paro aquí.")
             if progreso is not None:
-                progreso["pagina"] = pagina
+                # Esta página ya está guardada entera: se sigue por la siguiente
+                progreso["pagina"] = pagina + 1 if pagina < total else None
             break
         pagina += 1
     return leidos

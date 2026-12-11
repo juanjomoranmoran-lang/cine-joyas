@@ -429,8 +429,10 @@ def una_pasada(bd, con):
             continue
         print(f"\n3. Lo que más adora {nombre or uid} (9 y 10)")
         seguir = {}
-        # Primera vuelta: solo sus películas; series y documentales van en la segunda
-        for filtro, tipo in LISTAS_ALMA[:1]:
+        # Primera vuelta: sus 9 y 10 de películas, series y documentales (así las pestañas
+        # Series y Documentales tienen qué enseñar desde el principio); la segunda sigue
+        # cada lista por donde se quedó
+        for filtro, tipo in LISTAS_ALMA:
             print(f" {tipo}")
             progreso = {}
             descargar_lista(con, bd, uid, True, filtro, nota_corte=NOTA_PRIMERA_VUELTA,

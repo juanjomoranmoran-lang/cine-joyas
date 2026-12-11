@@ -31,6 +31,9 @@ def duracion(segundos):
     return f"{horas} h {resto:02d} min"
 
 
+# Las listas de cada alma, como las anuncia el gestor (LISTAS_ALMA)
+LISTAS = {"Películas": 0, "Series": 1, "Documentales": 2}
+
 class Progreso:
     def __init__(self, n_almas=0, total_votos=None, reloj=time.time):
         self.n_almas = n_almas
@@ -44,6 +47,7 @@ class Progreso:
         self.alma = 0
         self.nombre_alma = ""
         self.vuelta = 1
+        self.lista = 0            # dentro de cada alma: 0 películas, 1 series, 2 documentales
         self.hechos = set()       # pasos de PASOS ya terminados
         self._inicio = None
         self._paginas = None
@@ -166,11 +170,11 @@ class Progreso:
                 self.detalle = self._con_queda(f"{miles(hechos)} de {miles(total)}")
             elif self.paso == "almas" and self.n_almas:
                 # Dentro de cada alma, las páginas cuentan como una fracción de su parte
-                parte = min(1.0, pagina / paginas) if paginas else 0
+                # (en las dos vueltas, 3 listas por alma: películas, series y documentales)
+                parte = (self.lista + (min(1.0, pagina / paginas) if paginas else 0)) / 3
                 self.fraccion = min(1.0, (self.alma - 1 + parte) / self.n_almas)
-                # Primera vuelta: solo películas; la segunda, 3 listas por alma
-                listas = 1 if self.vuelta == 1 else 3
-                self._restantes = (self.n_almas - self.alma) * listas + (paginas - pagina)
+                self._restantes = ((self.n_almas - self.alma) * 3 + (2 - self.lista)
+                                   + (paginas - pagina))
                 self.detalle = self._con_queda(
                     f"{self.nombre_alma} · {self.alma} de {self.n_almas}")
             else:
@@ -186,8 +190,9 @@ class Progreso:
                 self.alma = 0
                 self.vuelta = vuelta
             self.alma += 1
+            self.lista = 0
             self.nombre_alma = m.group(2)
-            self._restantes = (self.n_almas - self.alma + 1) * (1 if vuelta == 1 else 3)
+            self._restantes = (self.n_almas - self.alma + 1) * 3
             self.titulo = ("Lo que más adoran tus almas gemelas" if vuelta == 1
                            else "El resto de favoritas de tus almas gemelas")
             if self.n_almas:
@@ -197,6 +202,9 @@ class Progreso:
             else:
                 self.detalle = self.nombre_alma
             return True
+        if self.paso == "almas" and t in LISTAS:
+            self.lista = LISTAS[t]
+            return False
         m = re.match(r"2\. Novedades de (.+)", t)
         if m:
             if self.paso != "novedades":

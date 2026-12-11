@@ -46,6 +46,7 @@ PESO_CONTENIDO = 1.0          # peso de tu perfil: lo que suelen tener las que v
 PESO_APOYOS = 0.6             # peso de "te gustó X y se parece"
 PESO_ALMAS = 0.8              # peso de lo que adoran tus almas gemelas afines
 MOTIVO_MINIMO = 1.2           # solo se menciona "porque te gustó X" si el vínculo es fuerte
+AVAL_TMDB_DOCUMENTAL = 1.0      # parecido que necesita un documental que solo conocemos por TMDb
 JOYA_MAX_VOTOS_FA = 5000      # en modo joyas, máximo de votos en FilmAffinity...
 JOYA_MAX_VOTOS_TMDB = 500     # ...o en TMDb, si no tenemos la de FilmAffinity
 TIPOS_EXCLUIDOS = {"Interactivo", "Videoclip", "Vídeo musical", "Cortometraje", "Corto", "Episodio"}
@@ -664,8 +665,10 @@ class Recomendador:
                 continue
 
             # Películas, series y documentales, cada uno en su lista
-            es_serie = tipo_t == "serie" or "serie" in (tipo or "").lower()
+            # (una serie documental, como «Planeta Tierra», va con los documentales)
             es_documental = tipo == "Documental" or "Documental" in (generos_t or "")
+            es_serie = ((tipo_t == "serie" or "serie" in (tipo or "").lower())
+                        and not es_documental)
             if not libre:
                 if es_serie != op["series"]:
                     continue
@@ -703,8 +706,10 @@ class Recomendador:
             if not aportes and not apoyo and not apoyo_almas and not libre:
                 continue
             # Lo que solo conocemos por TMDb necesita un aval: un alma gemela o una favorita muy parecida
+            # (los documentales, que pocos votan, se conforman con un parecido menor)
+            aval = AVAL_TMDB_DOCUMENTAL if es_documental else 2 * MOTIVO_MINIMO
             if (fuente == "TMDb" and not apoyo_almas and not libre
-                    and self.mejor_motivo.get(c, (0,))[0] < 2 * MOTIVO_MINIMO):
+                    and self.mejor_motivo.get(c, (0,))[0] < aval):
                 continue
 
             contenido = sum(a for a, _ in aportes) / math.sqrt(len(propios)) if propios else 0
