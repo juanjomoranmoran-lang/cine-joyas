@@ -33,7 +33,8 @@ jobs:
       - name: Aviso si faltan las claves
         if: env.CON_CLAVES != 'true'
         shell: pwsh
-        run: Write-Host "::notice::Falta el secreto TMDB_TOKEN: no construyo ni publico nada."
+        run: |
+          Write-Host "::notice::Falta el secreto TMDB_TOKEN; no construyo ni publico nada."
 
       - uses: actions/checkout@v4
         if: env.CON_CLAVES == 'true'
