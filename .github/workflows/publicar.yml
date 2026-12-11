@@ -25,15 +25,26 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    # Sin la clave de TMDb no se publica nada (saldría un ejecutable que no recomienda hasta
+    # que cada usuario ponga la suya): la versión se sube a mano con el zip de construir.ps1
+    env:
+      CON_CLAVES: ${{ secrets.TMDB_TOKEN != '' }}
     steps:
+      - name: Aviso si faltan las claves
+        if: env.CON_CLAVES != 'true'
+        shell: pwsh
+        run: Write-Host "::notice::Falta el secreto TMDB_TOKEN: no construyo ni publico nada."
+
       - uses: actions/checkout@v4
+        if: env.CON_CLAVES == 'true'
 
       - uses: actions/setup-python@v5
+        if: env.CON_CLAVES == 'true'
         with:
           python-version: "3.13"
 
       - name: Comprobar que la etiqueta y config.VERSION coinciden
-        if: startsWith(github.ref, 'refs/tags/')
+        if: env.CON_CLAVES == 'true' && startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         run: |
           $version = (python -c "import config; print(config.VERSION)").Trim()
@@ -42,10 +53,12 @@ jobs:
           }
 
       - name: Instalar dependencias
+        if: env.CON_CLAVES == 'true'
         shell: pwsh
         run: python -m pip install -r requirements.txt
 
       - name: Claves que van dentro del ejecutable
+        if: env.CON_CLAVES == 'true'
         shell: pwsh
         env:
           TMDB_TOKEN: ${{ secrets.TMDB_TOKEN }}
@@ -59,18 +72,19 @@ jobs:
           if ($lineas) { Set-Content -Encoding UTF8 .env $lineas }
 
       - name: Construir
+        if: env.CON_CLAVES == 'true'
         shell: pwsh
         run: .\construir.ps1
 
       - name: Publicar en Releases
-        if: startsWith(github.ref, 'refs/tags/')
+        if: env.CON_CLAVES == 'true' && startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*-windows-portable.zip
           generate_release_notes: true
 
       - name: Guardar el zip (lanzado a mano, sin publicar)
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        if: env.CON_CLAVES == 'true' && !startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@v4
         with:
           name: cine-joyas-windows

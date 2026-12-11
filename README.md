@@ -110,7 +110,9 @@ crea la etiqueta con ese número (`git tag v1.2.0` y `git push origin main v1.2.
 GitHub construye el ejecutable solo (`.github/workflows/publicar.yml`) y lo publica en
 *Releases*; las copias instaladas lo ven al abrirse. Para que el ejecutable lleve la clave
 de TMDb y la app de Google, guárdalas como secretos del repositorio (`TMDB_TOKEN`,
-`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`). El repositorio debe ser público: si no,
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`). Sin `TMDB_TOKEN` no construye nada: la
+versión se sube a mano (una release con esa etiqueta y el zip de `construir.ps1`
+adjunto). El repositorio debe ser público: si no,
 nadie puede descargarlo ni la aplicación puede ver las versiones nuevas.
 
 ## Para desarrolladores
