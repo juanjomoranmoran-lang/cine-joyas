@@ -42,12 +42,13 @@ RECIENTE_DESDE = 2010         # ...y una pequeña penalización para lo posterio
 PENALIZACION_RECIENTE = 0.2
 NOTA_MINIMA = 5.8             # en escala FilmAffinity
 AJUSTE_TMDB = 0.7             # TMDb suele puntuar algo más alto que FilmAffinity
+PESO_CONTENIDO = 1.0          # peso de tu perfil: lo que suelen tener las que votas alto
 PESO_APOYOS = 0.6             # peso de "te gustó X y se parece"
 PESO_ALMAS = 0.8              # peso de lo que adoran tus almas gemelas afines
 MOTIVO_MINIMO = 1.2           # solo se menciona "porque te gustó X" si el vínculo es fuerte
 JOYA_MAX_VOTOS_FA = 5000      # en modo joyas, máximo de votos en FilmAffinity...
 JOYA_MAX_VOTOS_TMDB = 500     # ...o en TMDb, si no tenemos la de FilmAffinity
-TIPOS_EXCLUIDOS = {"Interactivo", "Videoclip", "Cortometraje", "Corto", "Episodio"}
+TIPOS_EXCLUIDOS = {"Interactivo", "Videoclip", "Vídeo musical", "Cortometraje", "Corto", "Episodio"}
 MAX_POR_ALMA = 4              # recomendaciones como mucho por alma gemela cuando es la única que la avala
 REDONDEO_FA = "arriba"        # cómo pasar tu nota con decimales a FilmAffinity: "arriba" o "abajo"
 REENCUENTRO_ANOS = 10         # años desde que votaste con 8 o más
@@ -67,6 +68,8 @@ FOTO_TMDB = "https://image.tmdb.org/t/p/w185"
 ROLES_ORDEN = ["Dirección", "Guion", "Obra original", "Música", "Fotografía", "Montaje",
                "Producción", "Reparto"]
 ROLES_RASGO = ("Guion", "Obra original", "Música", "Fotografía")   # además del reparto principal
+PESO_PREFERIDAS = 0.4     # empujón por cada género o corriente favorita que tenga (hasta dos)
+CUOTA_PREFERIDAS = 4      # y, como poco, una de cada 4 recomendaciones es de tus favoritos
 MODOS = ("joyas", "volver", "almas", "series", "documentales")
 
 
@@ -360,6 +363,8 @@ class Recomendador:
         self.fichas = _CACHE["fichas"]
         self.datos_tmdb = _CACHE["datos_tmdb"]
         self.media, self.afinidad = calcular_perfil(self.votos, self.rasgos)
+        import universos            # tus géneros y corrientes favoritos (bienvenida, Ajustes)
+        universos.aplicar_preferidas(self)
         self.almas = calcular_almas(bd, self.votos, self.media)
         self.apoyos, self.mejor_motivo, self.titulos_tmdb = calcular_apoyos(
             bd, self.votos, self.media)
@@ -569,7 +574,12 @@ class Recomendador:
             razones.append(f"{nombre_alma(almas, fans[0][2])} le da un {fans[0][0]}")
         elif fans:
             razones.append(f"{len(fans)} almas gemelas le dan {fans[-1][0]} o más")
-        razones += [nombre_rasgo(x, self.nombres_etiquetas) for a, x in aportes[:3] if a > 0]
+        favoritas = [x for a, x in aportes if x in self.preferidas]
+        if favoritas:
+            razones.append("de tus favoritos: " + ", ".join(
+                nombre_rasgo(x, self.nombres_etiquetas) for x in favoritas[:2]))
+        razones += [nombre_rasgo(x, self.nombres_etiquetas) for a, x in aportes
+                    if a > 0 and x not in self.preferidas][:3]
         if joya:
             razones.append("joya poco conocida")
         if c in self.mejor_motivo and self.mejor_motivo[c][0] >= MOTIVO_MINIMO:
@@ -585,6 +595,50 @@ class Recomendador:
         r["razones"], r["nota_txt"] = razones, nota_txt
         r["sinopsis"] = self.sinopsis(c)
         return r
+
+    def _con_cuota_preferidas(self, resultados):
+        """Tus géneros y corrientes favoritos tienen sitio asegurado: una de cada
+        CUOTA_PREFERIDAS recomendaciones es de alguno de ellos (por turnos, y dentro de cada
+        uno, la que mejor encaja con tus votos). Un empujón fijo en la nota no basta: a un
+        nicho como el giallo no lo sube nada, y a un género enorme como la comedia lo
+        sube tanto que lo inunda todo."""
+        colas = {p: [] for p in self.preferidas}
+        for i, r in enumerate(resultados):
+            for p in self.preferidas.intersection(self.rasgos.get(r["id"], ())):
+                colas[p].append(i)
+        turno = [p for p in sorted(colas) if colas[p]]
+        if not turno:
+            return resultados
+        punteros = dict.fromkeys(turno, 0)
+        usados, salida, siguiente, t = set(), [], 0, 0
+        while len(salida) < len(resultados):
+            if len(salida) % CUOTA_PREFERIDAS == CUOTA_PREFERIDAS - 2 and turno:
+                # Si la siguiente ya es de tus favoritos, entra sola; si no, se adelanta una
+                while siguiente < len(resultados) and siguiente in usados:
+                    siguiente += 1
+                ya_es = (siguiente < len(resultados) and self.preferidas.intersection(
+                    self.rasgos.get(resultados[siguiente]["id"], ())))
+                if not ya_es:
+                    elegida = None
+                    for _ in range(len(turno)):
+                        p = turno[t % len(turno)]
+                        t += 1
+                        cola = colas[p]
+                        while punteros[p] < len(cola) and cola[punteros[p]] in usados:
+                            punteros[p] += 1
+                        if punteros[p] < len(cola):
+                            elegida = cola[punteros[p]]
+                            break
+                    if elegida is not None:
+                        usados.add(elegida)
+                        salida.append(resultados[elegida])
+                        continue
+                    turno = []           # no quedan: sigue el orden normal
+            while siguiente in usados:
+                siguiente += 1
+            usados.add(siguiente)
+            salida.append(resultados[siguiente])
+        return salida
 
     def recomendar(self, op, cuantas=CUANTAS, solo=None, variado=True):
         """Devuelve una lista de diccionarios con las recomendaciones.
@@ -662,7 +716,13 @@ class Recomendador:
                 epoca = -PENALIZACION_RECIENTE
             else:
                 epoca = 0
-            puntos = (contenido + PESO_APOYOS * math.log1p(apoyo)
+            # Tus géneros y corrientes favoritos (bienvenida, Ajustes): pesan siempre a favor
+            # (menos cuanto más amplio es el género: «Comedia» no puede empujar como «Giallo»)
+            favoritas = sorted((self.peso_preferidas.get(x, 1.0)
+                                for x in self.preferidas.intersection(propios)),
+                               reverse=True)[:2] if self.preferidas else ()
+            puntos = (PESO_CONTENIDO * contenido + PESO_PREFERIDAS * sum(favoritas)
+                      + PESO_APOYOS * math.log1p(apoyo)
                       + PESO_ALMAS * math.log1p(apoyo_almas)
                       + calidad + (0.3 if joya else 0) + epoca)
 
@@ -681,6 +741,8 @@ class Recomendador:
         # Variedad: al principio, como mucho una por director y unas pocas por alma gemela
         # cuando avala sola; según se baja por la lista (scroll infinito), el límite se afloja
         resultados.sort(key=lambda r: r["puntos"], reverse=True)
+        if self.preferidas and not libre:
+            resultados = self._con_cuota_preferidas(resultados)
         elegidas, por_director, por_alma = [], defaultdict(int), defaultdict(int)
         saltadas = []
         for r in resultados:
@@ -917,7 +979,7 @@ class Recomendador:
         if not generos and generos_t:
             generos = [{"id": f"tmdbgen:{g}", "nombre": GENEROS_TMDB.get(g, g)}
                        for g in generos_t.split(", ")]
-        palabras = [TRADUCCIONES.get(p, p) for (p,) in bd.execute(
+        palabras = [{"id": f"palabra:{p}", "nombre": TRADUCCIONES.get(p, p)} for (p,) in bd.execute(
             "SELECT palabra FROM tmdb_palabras WHERE fa_id = ?", (pid,))]
 
         # Tu relación con la película
@@ -1286,7 +1348,14 @@ class Recomendador:
                 "SELECT fa_id FROM tmdb WHERE ', ' || generos || ', ' LIKE ?",
                 (f"%, {genero}, %",))]
             url = None
-            nombre = nombre or genero
+            nombre = nombre or GENEROS_TMDB.get(genero, genero)
+        elif eid.startswith("palabra:"):
+            palabra = eid.split(":", 1)[1]
+            ids = [p for (p,) in self.bd.execute(
+                "SELECT fa_id FROM tmdb_palabras WHERE palabra = ?", (palabra,))]
+            url = None
+            nombre = nombre or TRADUCCIONES.get(palabra, palabra)
+            nombre = nombre[:1].upper() + nombre[1:]
         else:
             ids = [p for (p,) in self.bd.execute(
                 "SELECT pelicula_id FROM pelicula_etiqueta WHERE etiqueta_id = ?", (eid,))]
@@ -1298,12 +1367,23 @@ class Recomendador:
                    "grupo": f"https://www.filmaffinity.com/es/movie-group.php?group-id={fa_id}",
                    "genero": f"https://www.filmaffinity.com/es/moviegenre.php?genre={fa_id}",
                    }.get(tipo)
+        if not eid.startswith(("tmdbgen:", "palabra:")):
+            tipo, fa_id = (fila[1], fila[2]) if fila else (None, None)
+        else:
+            tipo = fa_id = None
         vistas = self._vistas(ids)
         media = (sum(v["tu_nota"] for v in vistas) / len(vistas)) if vistas else None
+        # Su universo: las corrientes vecinas, las películas que hacen de puente y los
+        # nombres que más se repiten (universos.py; todo con datos que ya tenemos)
+        import universos
+        vecinas = universos.vecinas(self, eid, 10, set(ids))
         return {
             "id": eid, "nombre": nombre, "total": len(ids), "vistas": vistas,
-            "tu_media": media, "url": url,
+            "tu_media": media, "url": url, "tipo": tipo, "fa_id": fa_id,
             "recomendadas": self.recomendar(opciones_vacias(), cuantas=40, solo=ids),
+            "vecinas": vecinas,
+            "puentes": universos.puentes(self, eid, vecinas),
+            "nombres_clave": universos.nombres_clave(self, eid),
         }
 
     def _titulo_wikidata(self, pid):

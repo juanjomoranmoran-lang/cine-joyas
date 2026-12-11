@@ -335,7 +335,8 @@ def corrientes_pendientes(bd):
     """Las corrientes que el gestor no ha descargado completas en los últimos 30 días."""
     limite = (date.today() - timedelta(days=DIAS_CORRIENTES)).isoformat()
     pendientes = []
-    for tipo, fa_id, nombre in CORRIENTES:
+    import universos           # las de serie y las que has añadido tú
+    for tipo, fa_id, nombre in universos.todas_las_corrientes():
         hecha = valor(bd, f"corriente:{tipo}:{fa_id}")
         if not hecha or hecha <= limite:
             pendientes.append((tipo, fa_id, nombre))

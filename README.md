@@ -103,8 +103,15 @@ Drive, la copia va a una carpeta oculta de **tu** Drive que solo ve esta aplicac
 **Actualizaciones:** al abrirse, una vez al día, pregunta a GitHub cuál es la última versión
 publicada (no envía nada tuyo). Si hay una nueva, avisa arriba; con «Actualizar ahora» la
 descarga, se cierra, copia los archivos nuevos encima (la carpeta `datos` no se toca) y se
-vuelve a abrir. Para publicar una versión: sube `VERSION` en `config.py`, ejecuta
-`construir.ps1` y crea en GitHub una release con la etiqueta `v<versión>` y el zip adjunto.
+vuelve a abrir.
+
+**Publicar una versión nueva:** sube `VERSION` en `config.py`, haz commit en `main` y
+crea la etiqueta con ese número (`git tag v1.2.0` y `git push origin main v1.2.0`).
+GitHub construye el ejecutable solo (`.github/workflows/publicar.yml`) y lo publica en
+*Releases*; las copias instaladas lo ven al abrirse. Para que el ejecutable lleve la clave
+de TMDb y la app de Google, guárdalas como secretos del repositorio (`TMDB_TOKEN`,
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`). El repositorio debe ser público: si no,
+nadie puede descargarlo ni la aplicación puede ver las versiones nuevas.
 
 ## Para desarrolladores
 

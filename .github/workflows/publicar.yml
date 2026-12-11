@@ -1,0 +1,77 @@
+# Cine Joyas: publica una versión nueva en GitHub.
+#
+# Cómo se usa: sube config.VERSION (por ejemplo a 1.2.0), haz commit en main y crea la
+# etiqueta con ese número:
+#     git tag v1.2.0
+#     git push origin main v1.2.0
+# GitHub construye el ejecutable de Windows (construir.ps1) y lo publica en «Releases»
+# como CineJoyas-1.2.0-windows-portable.zip. Las copias de Cine Joyas ya instaladas lo
+# ven al abrirse (actualizar.py) y se actualizan solas.
+#
+# Claves opcionales (Settings > Secrets and variables > Actions): TMDB_TOKEN,
+# GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET. Si están, van dentro del ejecutable igual que
+# cuando construyes en tu PC; si no, cada usuario pone la suya en Ajustes.
+
+name: Publicar versión
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Comprobar que la etiqueta y config.VERSION coinciden
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = (python -c "import config; print(config.VERSION)").Trim()
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "La etiqueta es ${{ github.ref_name }} pero config.VERSION es $version"
+          }
+
+      - name: Instalar dependencias
+        shell: pwsh
+        run: python -m pip install -r requirements.txt
+
+      - name: Claves que van dentro del ejecutable
+        shell: pwsh
+        env:
+          TMDB_TOKEN: ${{ secrets.TMDB_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          $lineas = @()
+          if ($env:TMDB_TOKEN) { $lineas += "TMDB_TOKEN=$env:TMDB_TOKEN" }
+          if ($env:GOOGLE_CLIENT_ID) { $lineas += "GOOGLE_CLIENT_ID=$env:GOOGLE_CLIENT_ID" }
+          if ($env:GOOGLE_CLIENT_SECRET) { $lineas += "GOOGLE_CLIENT_SECRET=$env:GOOGLE_CLIENT_SECRET" }
+          if ($lineas) { Set-Content -Encoding UTF8 .env $lineas }
+
+      - name: Construir
+        shell: pwsh
+        run: .\construir.ps1
+
+      - name: Publicar en Releases
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*-windows-portable.zip
+          generate_release_notes: true
+
+      - name: Guardar el zip (lanzado a mano, sin publicar)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cine-joyas-windows
+          path: dist/*-windows-portable.zip

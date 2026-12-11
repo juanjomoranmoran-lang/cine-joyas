@@ -22,6 +22,7 @@ import jellyfin
 import nube
 import actualizar
 import al_momento
+import universos
 import segundo_plano
 from progreso import PASOS, Progreso
 
@@ -808,7 +809,13 @@ def main(page: ft.Page):
                 "Dónde verla"))
 
         if f["palabras"]:
-            bloques.append(panel(ft.Text(" · ".join(f["palabras"]), color=GRIS, size=13),
+            piezas = []
+            for i, p in enumerate(f["palabras"]):
+                if i:
+                    piezas.append(ft.Text("·", color=GRIS, size=13))
+                piezas.append(enlace(p["nombre"],
+                                     lambda e, i=p["id"], n=p["nombre"]: ir(abrir_etiqueta, i, n)))
+            bloques.append(panel(ft.Row(piezas, wrap=True, spacing=6, run_spacing=4),
                                  "Palabras clave"))
 
         relacionadas = rec.relacionadas(pid)
@@ -889,6 +896,14 @@ def main(page: ft.Page):
                 piezas.append(enlace(x["nombre"], lambda e, i=x["id"]: ir(abrir_persona, i)))
             return ft.Row(piezas, wrap=True, spacing=4, run_spacing=4) if piezas else None
 
+        def enlaces_generos_tmdb(generos):
+            piezas = []
+            for i, g in enumerate(generos or []):
+                if i:
+                    piezas.append(ft.Text("|", color=GRIS, size=13))
+                piezas.append(enlace(g, lambda e, g=g: ir(abrir_etiqueta, f"tmdbgen:{g}", g)))
+            return ft.Row(piezas, wrap=True, spacing=6, run_spacing=4) if piezas else None
+
         equipo = d.get("equipo") or {}
         izquierda = [poster_con_galeria(-tmdb_id, f"{POSTER_GRANDE}{d['poster']}"
                                         if d.get("poster") else None)]
@@ -910,7 +925,7 @@ def main(page: ft.Page):
             campo("Música", gente(equipo.get("Música"), 3)),
             campo("Fotografía", gente(equipo.get("Fotografía"), 3)),
             campo("Reparto", gente(d.get("reparto"))),
-            campo("Género", ", ".join(d.get("generos") or []) or None),
+            campo("Género", enlaces_generos_tmdb(d.get("generos"))),
             campo("Sinopsis", d.get("sinopsis") or None),
         ) if c]
         titulo = d.get("titulo") or ""
@@ -1347,14 +1362,102 @@ def main(page: ft.Page):
 
     # ---------- página de un género, tema o corriente ----------
 
-    def abrir_etiqueta(eid, nombre):
-        g = estado["rec"].pagina_etiqueta(eid, nombre)
+    def abrir_etiqueta(eid, nombre=None):
+        rec = estado["rec"]
+        g = rec.pagina_etiqueta(eid, nombre)
         linea = f"Conozco {g['total']} películas · has visto {len(g['vistas'])}"
         if g["tu_media"] is not None:
             linea += f" · tu nota media: {nota_es(g['tu_media'])}"
         cabecera = [ft.Text(g["nombre"], size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
                     ft.Text(linea, color=GRIS, size=14)]
+        # Un tema o grupo de FilmAffinity del que solo conocemos unas pocas películas:
+        # se puede pedir al gestor que la traiga entera (a su ritmo tranquilo de siempre)
+        if g.get("tipo") in ("tema", "grupo") and g.get("fa_id"):
+            if universos.descargando(g["tipo"], g["fa_id"]):
+                cabecera.append(ft.Text(
+                    "La actualizo entera desde FilmAffinity una vez al mes.", color=GRIS,
+                    size=12))
+            else:
+                aviso = ft.Text("", color=GRIS, size=12)
+
+                def traer(e, t=g["tipo"], i=g["fa_id"], n=g["nombre"]):
+                    universos.anadir(t, i, n)
+                    aviso.value = ("Apuntada. El gestor la traerá entera en su próxima pasada, "
+                                   "a su ritmo tranquilo; puedes quitarla en Ajustes.")
+                    traer_enlace.visible = False
+                    page.update()
+                traer_enlace = enlace("Traer todas sus películas de FilmAffinity", traer)
+                cabecera += [traer_enlace, aviso]
         controles = [ft.Row([boton_volver()]), panel(ft.Column(cabecera, spacing=6))]
+
+        # Maratón: unas pocas para ver seguidas
+        hueco_maraton = ft.Column(spacing=8)
+
+        def pintar_maraton(nueva=False, orden=None):
+            m = universos.maraton(rec, eid, nueva=nueva, orden=orden)
+            hueco_maraton.controls.clear()
+            if not m:
+                hueco_maraton.controls.append(ft.Text(
+                    "Aún no conozco bastantes películas sin ver de esta corriente para "
+                    "montarte una maratón.", color=GRIS, size=13))
+                return
+            explicacion = ("De la más accesible a la más rara." if m["orden"] == "entrada"
+                           else "Por orden cronológico.")
+            progreso = (f" Llevas {m['vistas']} de {len(m['peliculas'])}."
+                        if m["vistas"] else "")
+            otro_orden = ("Ordenar por año" if m["orden"] == "entrada"
+                          else "Ordenar de la más accesible a la más rara")
+            nuevo = "cronologico" if m["orden"] == "entrada" else "entrada"
+
+            def cambiar(e, o=nuevo):
+                pintar_maraton(orden=o)
+                page.update()
+
+            def otra(e):
+                pintar_maraton(nueva=True)
+                page.update()
+            hueco_maraton.controls += [
+                ft.Text(explicacion + progreso, color=GRIS, size=13),
+                tira(m["peliculas"]),
+                ft.Row([enlace(otro_orden, cambiar), ft.Text("·", color=GRIS),
+                        enlace("Montar otra", otra)], spacing=8),
+            ]
+        pintar_maraton()
+        controles.append(panel(hueco_maraton, f"Maratón de {g['nombre']}"))
+
+        # Su universo
+        if g["vecinas"]:
+            piezas = []
+            for v in g["vecinas"]:
+                piezas.append(ft.Container(
+                    border=ft.Border.all(1, LINEA), border_radius=14,
+                    padding=ft.Padding(10, 4, 10, 4),
+                    tooltip=f"{v['tipo']} · {v['comunes']} películas en común de {v['total']}",
+                    content=enlace(v["nombre"],
+                                   lambda e, i=v["id"], n=v["nombre"]: ir(abrir_etiqueta, i, n))))
+            controles.append(panel(ft.Column([
+                ft.Text("Las corrientes que más películas comparten con esta. Pulsa una para "
+                        "saltar a su universo.", size=12, color=GRIS),
+                ft.Row(piezas, wrap=True, spacing=8, run_spacing=8)], spacing=8),
+                "Corrientes vecinas"))
+        if g["puentes"]:
+            controles.append(panel(ft.Column([
+                ft.Text("Películas que unen esta corriente con sus vecinas.", size=12,
+                        color=GRIS),
+                tira(g["puentes"])], spacing=8), "Puentes"))
+        if g["nombres_clave"]:
+            piezas = []
+            for i, n in enumerate(g["nombres_clave"]):
+                if i:
+                    piezas.append(ft.Text("·", color=GRIS, size=13))
+                texto = f"{n['nombre']} ({n['cuantas']})"
+                if n["persona"]:
+                    piezas.append(enlace(texto, lambda e, x=n["persona"]: ir(abrir_persona, x)))
+                else:
+                    piezas.append(enlace(texto, lambda e, x=n["nombre"]: buscar_nombre(x)))
+            controles.append(panel(ft.Row(piezas, wrap=True, spacing=6, run_spacing=4),
+                                   "Nombres clave"))
+
         if g["recomendadas"]:
             controles.append(ft.Text("Lo que te falta, ordenado para ti", size=17,
                                      weight=ft.FontWeight.BOLD, color=TEXTO))
@@ -1364,6 +1467,57 @@ def main(page: ft.Page):
                                      weight=ft.FontWeight.BOLD, color=TEXTO))
             controles += [fila(r) for r in g["vistas"]]
         pintar_vista(controles)
+
+    # ---------- mapa de corrientes ----------
+
+    def tarjeta_corriente(c, ancho=180):
+        lineas = [f"Te faltan {c['faltan']}"]
+        if c["vistas"]:
+            lineas.append(f"has visto {c['vistas']}" + (
+                f", media {nota_es(c['media'])}" if c["media"] is not None else ""))
+        return ft.Container(
+            width=ancho, ink=True, on_click=lambda e, i=c["id"], n=c["nombre"]: ir(
+                abrir_etiqueta, i, n),
+            tooltip=c["tipo"],
+            content=ft.Row([
+                poster(c.get("poster"), 54, 80),
+                ft.Column([
+                    ft.Text(c["nombre"], size=13, color=AZUL, weight=ft.FontWeight.BOLD,
+                            max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Text(" · ".join(lineas), size=11, color=GRIS),
+                ], spacing=2, expand=True),
+            ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START))
+
+    def abrir_mapa():
+        rec = estado["rec"]
+        pintar_vista([ft.Row([boton_volver()]), cargando_texto("Dibujando el mapa...")])
+
+        def tarea():
+            todas = universos.mapa(rec)
+            if estado["actual"] != (abrir_mapa, ()):
+                return
+            controles = [ft.Row([boton_volver()]), panel(ft.Column([
+                ft.Text("Mapa de corrientes", size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
+                ft.Text(f"{len(todas)} temas y grupos de FilmAffinity, de los que más te "
+                        "gustan a los que menos, con las corrientes con las que más se "
+                        "cruzan.", color=GRIS, size=14)], spacing=6))]
+            for c in todas:
+                vecinas = []
+                for i, v in enumerate(c["vecinas"]):
+                    if i:
+                        vecinas.append(ft.Text("·", color=GRIS, size=12))
+                    vecinas.append(enlace(v["nombre"], lambda e, i=v["id"], n=v["nombre"]: ir(
+                        abrir_etiqueta, i, n), tamano=12))
+                controles.append(ft.Container(
+                    bgcolor=PANEL, border=ft.Border.all(1, LINEA), padding=10,
+                    content=ft.Row([
+                        tarjeta_corriente(c, 260),
+                        ft.Column([ft.Text("Se cruza con", size=11, color=GRIS),
+                                   ft.Row(vecinas, wrap=True, spacing=5, run_spacing=2)]
+                                  if vecinas else [], spacing=2, expand=True),
+                    ], spacing=16, vertical_alignment=ft.CrossAxisAlignment.START)))
+            pintar_vista(controles)
+        en_hilo(tarea)
 
     # ---------- páginas de persona y de productora ----------
 
@@ -1985,6 +2139,22 @@ def main(page: ft.Page):
                        nota + "Quien disfrutó de ella suele disfrutar de estas.",
                        grupo["peliculas"])
 
+        if not universos.preguntadas():
+            hueco = ft.Container()
+
+            def listo(e=None):
+                if not universos.preguntadas():
+                    universos.guardar_preferidas(set(), rec)
+                hueco.visible = False
+                mostrar("Sugerencias")
+            hueco.content = panel(ft.Column([
+                parrafo("Marca los géneros y corrientes que más te gustan: pesarán a favor en "
+                        "lo que te propongo. Se cambian en Ajustes.", GRIS, 13),
+                selector_preferidas(),
+                ft.Row([boton_azul("Listo", ft.Icons.CHECK, listo)])], spacing=10),
+                "¿Qué cine te gusta?")
+            lista.controls.append(hueco)
+
         # Una de «porque te gustó», los estrenos, tus almas y el resto de «porque te gustó»
         for grupo in s["porque"][:1]:
             porque(grupo)
@@ -2000,6 +2170,18 @@ def main(page: ft.Page):
                 titulo_bloque("Estrenos para ti"),
                 ft.Text("Aún no he buscado estrenos. Lo hago en TMDb una vez por semana, al "
                         "sincronizar; aparecerán aquí.", color=GRIS, size=13)], spacing=2))
+        corrientes = universos.corrientes_para_ti(rec)
+        if corrientes:
+            lista.controls.append(ft.Column([
+                titulo_bloque("Corrientes para ti"),
+                ft.Text("Temas y corrientes que encajan con tus gustos y en los que aún te "
+                        "queda mucho por descubrir. Dentro tienes su universo y una maratón.",
+                        color=GRIS, size=13),
+                ft.Container(ft.Row([tarjeta_corriente(c) for c in corrientes], spacing=14,
+                                    scroll=ft.ScrollMode.AUTO),
+                             padding=ft.Padding(0, 6, 0, 0)),
+                enlace("Ver el mapa de todas las corrientes", lambda e: ir(abrir_mapa)),
+            ], spacing=2))
         if s["almas"]:
             estanteria("Lo que adoran tus almas gemelas",
                        "Sus 8, 9 y 10 que aún no has visto, de las almas más afines a ti.",
@@ -3051,6 +3233,11 @@ def main(page: ft.Page):
                     GRIS, 14),
             principal,
             ft.Row([ver]),
+            panel(ft.Column([
+                parrafo("Mientras tanto, marca los géneros y corrientes que más te gustan. Así "
+                        "acierto desde el principio; luego tus votos afinan el resto. Se "
+                        "cambian en Ajustes.", GRIS, 13),
+                selector_preferidas()], spacing=10), "¿Qué cine te gusta?"),
             ft.Row([ft.Container(panel(cifras, "Cómo va"), expand=True),
                     ft.Container(panel(registro, "Lo último que ha hecho"), expand=True)],
                    spacing=14, vertical_alignment=ft.CrossAxisAlignment.START),
@@ -3059,6 +3246,110 @@ def main(page: ft.Page):
         pintar_progreso_grande()
 
     # ----- ajustes -----
+
+    def selector_preferidas():
+        """Géneros y corrientes para marcar los que te gustan. Se guarda al momento."""
+        elegidas = universos.preferidas()
+        aviso = ft.Text("", size=12, color=GRIS)
+
+        def contar():
+            n = len(elegidas)
+            aviso.value = ("Ninguno marcado todavía." if not n else
+                           f"{n} marcado{'s' if n != 1 else ''}. Tus votos irán afinando el "
+                           "resto.")
+
+        def ficha_opcion(rasgo, nombre):
+            caja = ft.Container(padding=ft.Padding(12, 6, 12, 6), border_radius=16, ink=True,
+                                content=ft.Text(nombre, size=13))
+
+            def pintar():
+                si = rasgo in elegidas
+                caja.bgcolor = AZUL if si else PANEL
+                caja.border = ft.Border.all(1, AZUL if si else LINEA)
+                caja.content.color = "#ffffff" if si else TEXTO
+
+            def pulsar(e):
+                elegidas.symmetric_difference_update({rasgo})
+                universos.guardar_preferidas(elegidas, estado.get("rec"))
+                pintar()
+                contar()
+                caja.update()
+                aviso.update()
+            caja.on_click = pulsar
+            pintar()
+            return caja
+
+        bloques = []
+        for grupo, opciones in universos.opciones_preferidas():
+            bloques += [ft.Text(grupo, size=13, color=GRIS, weight=ft.FontWeight.BOLD),
+                        ft.Row([ficha_opcion(r, n) for r, n in opciones], wrap=True,
+                               spacing=8, run_spacing=8)]
+        contar()
+        return ft.Column(bloques + [aviso], spacing=8)
+
+    def panel_corrientes():
+        """Las corrientes que añadiste tú (además de las de serie) y un campo para añadir más."""
+        caja = ft.Column(spacing=6)
+        aviso = parrafo("", GRIS, 13)
+        enlace_fa = ft.TextField(label="Enlace de un tema o grupo de FilmAffinity", dense=True,
+                                 width=420, text_size=13, bgcolor=PANEL, border_color=LINEA)
+        nombre_nuevo = ft.TextField(label="Nombre", dense=True, width=220, text_size=13,
+                                    bgcolor=PANEL, border_color=LINEA)
+
+        def pintar():
+            caja.controls.clear()
+            for tipo, fa_id, nombre in universos.extra():
+                caja.controls.append(ft.Row([
+                    enlace(nombre, lambda e, i=f"{tipo}:{fa_id}", n=nombre: ir(
+                        abrir_etiqueta, i, n)),
+                    ft.Text(f"({tipo})", size=12, color=GRIS),
+                    enlace("Quitar", lambda e, t=tipo, i=fa_id: quitar(t, i), tamano=12),
+                ], spacing=8))
+            if not caja.controls:
+                caja.controls.append(parrafo("Aún no has añadido ninguna.", GRIS, 13))
+
+        def quitar(tipo, fa_id):
+            universos.quitar(tipo, fa_id)
+            pintar()
+            page.update()
+
+        def anadir(e):
+            leido = universos.leer_enlace(enlace_fa.value)
+            if not leido:
+                aviso.value = ("No reconozco ese enlace. Copia el de un tema "
+                               "(movietopic.php?topic=...) o un grupo "
+                               "(movie-group.php?group-id=...).")
+            else:
+                nombre = (nombre_nuevo.value or "").strip()
+                if not nombre:
+                    fila = estado["rec"].bd.execute(
+                        "SELECT nombre FROM etiquetas WHERE id = ?",
+                        (f"{leido[0]}:{leido[1]}",)).fetchone() if estado["rec"] else None
+                    nombre = fila[0] if fila else ""
+                if not nombre:
+                    aviso.value = "Ponle un nombre (por ejemplo, «Eurospy»)."
+                    page.update()
+                    return
+                if universos.anadir(leido[0], leido[1], nombre):
+                    aviso.value = (f"Añadida «{nombre}». El gestor la traerá en su próxima "
+                                   "pasada, a su ritmo tranquilo.")
+                else:
+                    aviso.value = "Esa ya está en la lista."
+                enlace_fa.value = nombre_nuevo.value = ""
+                pintar()
+            page.update()
+        pintar()
+        return ft.Column([
+            parrafo(f"Cine Joyas trae de serie {universos.cuantas_de_serie()} "
+                    "corrientes (giallo, poliziesco, folk horror, "
+                    "nouvelle vague...) y las actualiza una vez al mes. Puedes añadir cualquier "
+                    "otro tema o grupo de FilmAffinity; también desde su página, con «Traer "
+                    "todas sus películas».", GRIS, 13),
+            caja,
+            ft.Row([enlace_fa, nombre_nuevo, ft.Button("Añadir", on_click=anadir)],
+                   spacing=10, wrap=True),
+            aviso,
+        ], spacing=8)
 
     def abrir_ajustes():
         env = config.leer_env()
@@ -3246,6 +3537,11 @@ def main(page: ft.Page):
                           active_color=AZUL,
                           label_text_style=ft.TextStyle(size=14, color=TEXTO)),
             ], spacing=8), "FilmAffinity"),
+            panel(ft.Column([
+                parrafo("Lo que marques pesa a favor en tus recomendaciones y en «Corrientes "
+                        "para ti». Puedes cambiarlo cuando quieras.", GRIS, 13),
+                selector_preferidas()], spacing=10), "Tus géneros y corrientes favoritos"),
+            panel(panel_corrientes(), "Corrientes"),
             panel(ft.Column(([
                 parrafo("Cine Joyas ya trae su propia clave de TMDb. Pon aquí otra solo si "
                         "quieres usar la tuya.", GRIS, 13)] if config.clave_tmdb_incluida()

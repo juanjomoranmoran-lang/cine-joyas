@@ -243,7 +243,8 @@ def resumen(bd, etiqueta):
 
 def main():
     filtro = sys.argv[1].lower() if len(sys.argv) > 1 else ""
-    elegidas = [c for c in CORRIENTES if filtro in c[2].lower()]
+    import universos           # las de serie y las que has añadido tú
+    elegidas = [c for c in universos.todas_las_corrientes() if filtro in c[2].lower()]
     if not elegidas:
         print("Ninguna corriente coincide con ese nombre.")
         return
