@@ -29,7 +29,14 @@ def main():
         if sys.stdout is None:              # empaquetada y sin archivo de salida
             sys.stdout = sys.stderr = open(os.devnull, "w")
         sys.argv = [f"{nombre}.py", *sys.argv[3:]]
-        runpy.run_module(nombre, run_name="__main__", alter_sys=True)
+        try:
+            runpy.run_module(nombre, run_name="__main__", alter_sys=True)
+        except Exception:
+            # Un fallo de un proceso de fondo queda en su archivo de salida; nunca debe
+            # sacar la ventana de error de Windows («Unhandled exception in script»).
+            import traceback
+            traceback.print_exc()
+            sys.exit(1)
         return
 
     import flet as ft

@@ -63,9 +63,26 @@ CREATE TABLE IF NOT EXISTS series_wd (pelicula_id INTEGER, serie TEXT, nombre TE
 
 # ---------- base de datos ----------
 
+def activar_wal(bd, espera=60):
+    """Modo WAL: quien lee no bloquea a quien escribe ni al revés. Así la ventana y
+    los procesos de fondo pueden usar la base de datos a la vez sin «database is
+    locked». Se queda guardado en el archivo: basta con hacerlo una vez (si otro
+    programa la tiene ocupada, no se espera: se hará la próxima vez)."""
+    try:
+        if bd.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+            bd.execute("PRAGMA busy_timeout = 2000")
+            try:
+                bd.execute("PRAGMA journal_mode=WAL")
+            finally:
+                bd.execute(f"PRAGMA busy_timeout = {int(espera * 1000)}")
+    except sqlite3.OperationalError:
+        pass
+
+
 def conectar(ruta=RUTA_BD):
     Path(ruta).parent.mkdir(exist_ok=True)
     bd = sqlite3.connect(ruta, timeout=60)
+    activar_wal(bd)
     bd.executescript(ESQUEMA)
     columnas = {c[1] for c in bd.execute("PRAGMA table_info(almas)")}
     if "afinidad" not in columnas:

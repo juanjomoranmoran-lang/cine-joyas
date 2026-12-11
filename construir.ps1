@@ -42,6 +42,25 @@ if ($token -or $googleId) {
     Remove-Item -Force clave_incluida.py -ErrorAction SilentlyContinue
 }
 
+# Si has usado el ejecutable de dist\Cine Joyas, ahí están tus datos (votos, sesión de
+# FilmAffinity, copia de Google...): se apartan antes de limpiar y se devuelven al final.
+# Si Cine Joyas está abierto (o su gestor sigue descargando), esto falla sin borrar nada.
+$anterior = "dist\Cine Joyas"
+$apartados = "datos_de_dist_apartados"
+$privados = @("datos", ".env", "cache", "estado_gestor.json", "registro_gestor.csv")
+if (Test-Path $apartados) {
+    throw "Ya existe la carpeta $apartados (de una construcción que no terminó): devuelve su contenido a $anterior antes de seguir."
+}
+$hayPrivados = $privados | Where-Object { Test-Path "$anterior\$_" }
+if ($hayPrivados) {
+    if (Get-Process -Name "Cine Joyas" -ErrorAction SilentlyContinue) {
+        throw "Cine Joyas está abierto (o su gestor sigue descargando). Ciérralo del todo (también el icono junto al reloj) y vuelve a construir."
+    }
+    New-Item -ItemType Directory $apartados | Out-Null
+    foreach ($p in $hayPrivados) { Move-Item "$anterior\$p" $apartados }
+    Write-Host "Tus datos de $anterior quedan apartados en $apartados mientras se construye."
+}
+
 # Limpieza de construcciones anteriores
 Remove-Item -Recurse -Force build, dist -ErrorAction SilentlyContinue
 Remove-Item -Force *.spec -ErrorAction SilentlyContinue
@@ -67,7 +86,10 @@ flet pack cine_joyas.py `
     --yes
 $resultado = $LASTEXITCODE
 Remove-Item -Force clave_incluida.py -ErrorAction SilentlyContinue
-if ($resultado -ne 0) { throw "flet pack ha fallado." }
+if ($resultado -ne 0) {
+    if (Test-Path $apartados) { Write-Host "Tus datos siguen en $apartados." -ForegroundColor Yellow }
+    throw "flet pack ha fallado."
+}
 
 $carpeta = "dist\Cine Joyas"
 if (-not (Test-Path "$carpeta\Cine Joyas.exe")) { throw "No encuentro $carpeta\Cine Joyas.exe" }
@@ -98,6 +120,12 @@ for ($intento = 1; $intento -le 5; $intento++) {
         Write-Host "Un archivo está ocupado (¿el antivirus?); reintento en 10 s..."
         Start-Sleep -Seconds 10
     }
+}
+# Tus datos vuelven junto al ejecutable nuevo (después del zip: nunca van dentro)
+if (Test-Path $apartados) {
+    Get-ChildItem -Force $apartados | Move-Item -Destination $carpeta
+    Remove-Item $apartados
+    Write-Host "Tus datos vuelven a estar en $carpeta."
 }
 $megas = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 Write-Host ""

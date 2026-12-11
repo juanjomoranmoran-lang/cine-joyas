@@ -46,7 +46,7 @@ def main():
     almas = leer_almas()
     limite = (date.today() - timedelta(days=DIAS_ENTRE_ACTUALIZACIONES)).isoformat()
 
-    bd = sqlite3.connect(RUTA_BD)
+    bd = sqlite3.connect(RUTA_BD, timeout=60)
     bd.executescript(ESQUEMA)
     bd.executescript(ESQUEMA_ALMAS)
     con = Conexion()

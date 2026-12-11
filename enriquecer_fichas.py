@@ -149,7 +149,7 @@ def main():
     limite = int(sys.argv[1]) if len(sys.argv) > 1 else None
     config.usuario_o_salir()
 
-    bd = sqlite3.connect(RUTA_BD)
+    bd = sqlite3.connect(RUTA_BD, timeout=60)
     bd.executescript(ESQUEMA_VOTOS)
     bd.executescript(ESQUEMA_ETIQUETAS)
     bd.executescript(ESQUEMA)

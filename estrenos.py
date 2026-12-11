@@ -118,8 +118,8 @@ def main():
                        json.dumps(plataformas, ensure_ascii=False), en_cines,
                        hoy.isoformat()))
         guardadas += 1
+        bd.commit()           # cada una por separado: nunca bloquear la base de datos
         if i % 20 == 0:
-            bd.commit()
             print(f"  {i}/{len(vistas)}")
         time.sleep(0.05)
     # Fuera lo que ya no es reciente

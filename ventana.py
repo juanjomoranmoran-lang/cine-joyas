@@ -416,8 +416,32 @@ def main(page: ft.Page):
         def votar_aqui(n):
             estado["rec"].votar(r["id"], n)
             avisar_barra(f"Votada «{r['titulo']}» con un {n}.")
-            fuera()
             enviar_votos_a_fa()
+            # Se queda a la vista con tu nota, por si te has equivocado; desaparece al
+            # volver a pintar la lista
+            pintar_votada()
+
+        def pintar_votada():
+            v = estado["rec"].estado_voto(r["id"])
+            if v["nota"] is None:
+                return pintar_acciones()
+            acciones.controls = [
+                ft.Text(f"Tu nota: {nota_corta(v['nota'])}", size=13, color=CAJA_TUYA,
+                        weight=ft.FontWeight.BOLD),
+                enlace("Cambiar", la_he_visto),
+                enlace("Quitar mi nota", lambda e: preguntar_quitar())]
+            try:
+                acciones.update()
+            except Exception:
+                pass
+
+        def preguntar_quitar():
+            v = estado["rec"].estado_voto(r["id"])
+            acciones.controls = confirmar_quitar(r["id"], v, quitada, pintar_votada)
+            acciones.update()
+
+        def quitada():
+            pintar_acciones()
 
         def marcar(marca):
             if marca:
@@ -437,12 +461,18 @@ def main(page: ft.Page):
                 enlace("No la recuerdo", lambda e: marcar("vista")),
                 enlace("Cancelar", lambda e: pintar_acciones()),
             ]
+            if r["id"] > 0 and estado["rec"].estado_voto(r["id"])["nota"] is not None:
+                del acciones.controls[-2]          # ya la has votado: solo cambiar la nota
             acciones.update()
 
         acciones = ft.Row(spacing=12, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
         def pintar_acciones():
-            if con_marcas == "interesa" and r["id"] < 0:     # solo la conocemos por TMDb
+            if r["id"] > 0 and estado["rec"].estado_voto(r["id"])["nota"] is not None:
+                return pintar_votada()        # ya tiene tu nota: verla, cambiarla o quitarla
+            if not con_marcas:
+                acciones.controls = []
+            elif con_marcas == "interesa" and r["id"] < 0:     # solo la conocemos por TMDb
                 acciones.controls = [ft.Text("Datos de TMDb", size=12, color=GRIS, italic=True),
                                      enlace("Quitar de la lista", lambda e: marcar(None))]
             elif con_marcas == "interesa":       # en la lista «Me interesan»
@@ -457,8 +487,8 @@ def main(page: ft.Page):
             except Exception:
                 pass
 
-        if con_marcas:
-            pintar_acciones()
+        pintar_acciones()
+        if acciones.controls or con_marcas:
             columna.append(acciones)
 
         derecha = []
@@ -535,6 +565,31 @@ def main(page: ft.Page):
 
     # ---------- votar ----------
 
+    def confirmar_quitar(pid, v, al_quitar, al_cancelar):
+        """La pregunta de «Quitar mi nota» (en la ficha y en las tarjetas). Al confirmar,
+        la película queda sin tu nota: deja de contar como vista, se apunta para tus otros
+        equipos y, si FilmAffinity la tenía y está activado, se quita también allí."""
+        en_fa = v.get("en_fa") is not None
+        con_fa = en_fa and config.leer("votar_en_fa", "si") != "no"
+
+        def si(e):
+            titulo = (estado["rec"].fichas.get(pid) or (None,))[0] or "la película"
+            estado["rec"].quitar_voto(pid)
+            avisar_barra(f"Quitada tu nota de «{titulo}».")
+            if con_fa:
+                enviar_votos_a_fa(al_terminar=lambda texto, bien: al_quitar())
+            al_quitar()
+
+        pregunta = ("¿Quitar tu nota? También se quitará en FilmAffinity." if con_fa else
+                    "¿Quitar tu nota? En FilmAffinity se quedará como está "
+                    "(poner los votos allí está desactivado en Ajustes)." if en_fa else
+                    "¿Quitar tu nota?")
+        return [ft.Text(pregunta, size=13, color=TEXTO),
+                ft.Row([ft.Button("Sí, quitarla", on_click=si,
+                                  style=ft.ButtonStyle(bgcolor=CAJA_TUYA, color="#ffffff")),
+                        enlace("Cancelar", lambda e: al_cancelar())], spacing=14,
+                       vertical_alignment=ft.CrossAxisAlignment.CENTER)]
+
     def bloque_voto(pid, f):
         """Tu nota en la ficha: se ve, se cambia y se vota con medios puntos."""
         caja = ft.Column(spacing=6)
@@ -573,6 +628,12 @@ def main(page: ft.Page):
                         ft.Row([casilla(n) for n in range(6, 11)], spacing=6)]
 
             if v["nota"] is None and not editando:
+                if v.get("quitar_fa") is not None:
+                    controles.append(ft.Text(
+                        "Quitando tu nota también en FilmAffinity..."
+                        if estado.get("enviando_votos") else
+                        f"Le quitaste la nota; en FilmAffinity aún tiene un "
+                        f"{nota_corta(v['quitar_fa'])}.", size=12, color=GRIS, italic=True))
                 controles += [ft.Text("¿La has visto? Vótala", size=13, color=ETIQUETA,
                                       weight=ft.FontWeight.BOLD)]
                 controles += casillas()
@@ -616,10 +677,13 @@ def main(page: ft.Page):
                         enviar_votos_a_fa(0, al_terminar)
                     boton_fa = enlace("Reintentar ahora", enviar_ya)
                     controles += [aviso_fa, ft.Row([rueda, boton_fa], spacing=8)]
-                acciones = [enlace("Cambiar mi nota", lambda e: pintar(True))]
-                if v["local"]:
-                    acciones.append(enlace("Borrar", lambda e: borrar()))
-                controles.append(ft.Row(acciones, spacing=14))
+                controles.append(ft.Row([enlace("Cambiar mi nota", lambda e: pintar(True)),
+                                         enlace("Quitar mi nota", lambda e: pintar("quitar"))],
+                                        spacing=14))
+            elif editando == "quitar":
+                controles.append(caja_nota(nota_corta(v["nota"]), "tu nota", CAJA_TUYA,
+                                           grande=True))
+                controles += confirmar_quitar(pid, v, pintar, lambda: pintar())
             else:
                 controles += [ft.Text("Tu nueva nota", size=13, color=ETIQUETA,
                                       weight=ft.FontWeight.BOLD)]
@@ -627,10 +691,6 @@ def main(page: ft.Page):
                 controles.append(enlace("Cancelar", lambda e: pintar()))
             caja.controls = controles
             refrescar()
-
-        def borrar():
-            estado["rec"].borrar_voto(pid)
-            pintar()
 
         pintar()
         return caja
@@ -1099,11 +1159,15 @@ def main(page: ft.Page):
                     if not pendientes:
                         avisar_a_todos("No queda ningún voto por pasar a FilmAffinity.", True)
                         return
-                    avisar_barra(f"Votando en FilmAffinity: {pendientes[0]['titulo']}"
+                    avisar_barra(("Quitando tu nota en FilmAffinity: "
+                                  if pendientes[0].get("quitar") else "Votando en FilmAffinity: ")
+                                 + pendientes[0]["titulo"]
                                  + (f" y {len(pendientes) - 1} más" if len(pendientes) > 1
                                     else "") + "...")
+                    # Nota -1: quitarla (en FilmAffinity, «No vista»)
                     resultado = pedir_votos_fa(
-                        [{"id": p["id"], "nota": p["para_fa"]} for p in pendientes])
+                        [{"id": p["id"], "nota": -1 if p.get("quitar") else p["para_fa"]}
+                         for p in pendientes])
                     sin_respuesta = "sin respuesta"
                     if not resultado:
                         # votar_fa no llegó a contestar: su último mensaje dice por qué
@@ -1118,7 +1182,10 @@ def main(page: ft.Page):
                     hechos, fallos = 0, []
                     for p in pendientes:
                         r = resultado.get(str(p["id"]))
-                        if r == "ok":
+                        if r == "ok" and p.get("quitar"):
+                            estado["rec"].quitado_en_fa(p["id"])
+                            hechos += 1
+                        elif r == "ok":
                             estado["rec"].voto_en_fa(p["id"], p["para_fa"])
                             hechos += 1
                         else:
@@ -1131,7 +1198,8 @@ def main(page: ft.Page):
                         avisar_barra(texto)
                         avisar_a_todos(texto, False)
                     else:
-                        texto = (f"Votado en FilmAffinity a las {datetime.now():%H:%M}"
+                        texto = (("Nota quitada" if all(p.get("quitar") for p in pendientes)
+                                  else "Votado") + f" en FilmAffinity a las {datetime.now():%H:%M}"
                                  + (f" ({hechos} votos)." if hechos > 1 else "."))
                         avisar_barra(texto)
                         avisar_a_todos(texto, True)
@@ -1154,6 +1222,29 @@ def main(page: ft.Page):
         """Pasa los votos al ayudante de FilmAffinity (votar_fa.py) y espera su respuesta."""
         r = pedir_al_ayudante({"votos": votos}, 900)
         return (r or {}).get("votos") or {}
+
+    def permitir_al_frente(pid):
+        """Windows solo deja ponerse delante al programa que está delante: la ventana de
+        Cine Joyas le cede ese permiso al ayudante, para que su ventanita de FilmAffinity
+        (iniciar sesión) salga en primer plano y no escondida detrás."""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(pid)
+            if not config.CONGELADA:     # con Python del .venv, el proceso real es otro
+                ctypes.windll.user32.AllowSetForegroundWindow(-1)
+        except Exception:
+            pass
+
+    def precalentar_ayudante():
+        """Arranca ya el ayudante de FilmAffinity (oculto), para que al pulsar «Conectar»
+        la ventanita salga al momento. Solo en la bienvenida, donde se va a necesitar: en
+        un equipo modesto no conviene tener el navegador abierto sin motivo."""
+        ayudante = estado.get("ayudante_fa")
+        if ayudante is not None and ayudante.poll() is None:
+            return
+        en_hilo(lambda: pedir_al_ayudante({"votos": []}, 60))
 
     def pedir_al_ayudante(pedido, espera):
         """Encarga algo al ayudante de FilmAffinity (votar_fa.py) y espera su respuesta.
@@ -1180,6 +1271,7 @@ def main(page: ft.Page):
                     config.comando("votar_fa", str(entrada), str(salida), str(os.getpid())),
                     cwd=CARPETA, stdout=registro, stderr=subprocess.STDOUT, env=entorno,
                     **extra)
+            permitir_al_frente(ayudante.pid)
             fin = time.time() + espera
             while time.time() < fin:
                 try:
@@ -1458,7 +1550,7 @@ def main(page: ft.Page):
         def recargar_sin_mover():
             anterior = estado["rec"]
             estado["rec"] = Recomendador()
-            anterior.cerrar()
+            anterior.cerrar(espera=15)
             pintar_botones()
             botones.update()
 
@@ -1782,11 +1874,13 @@ def main(page: ft.Page):
                     ], vertical_alignment=ft.CrossAxisAlignment.CENTER)))
         elif op.get("pendientes"):
             pendientes = rec.votos_pendientes_fa()
-            subtitulo.value = (f"{len(pendientes)} películas votadas aquí que faltan en FilmAffinity. "
+            subtitulo.value = (f"{len(pendientes)} cambios de nota hechos aquí que faltan en FilmAffinity. "
                                f"Desaparecerán de esta lista en la siguiente sincronización."
                                if pendientes else "Todo al día: no tienes votos pendientes en FilmAffinity.")
             for r in pendientes:
-                if r["en_fa"] is None:
+                if r.get("quitar"):
+                    accion = f"Le quitaste la nota: en FilmAffinity aún tiene un {nota_corta(r['en_fa'])}"
+                elif r["en_fa"] is None:
                     accion = f"Vota un {r['para_fa']} en FilmAffinity"
                 else:
                     accion = f"En FilmAffinity tienes un {r['en_fa']}: cámbialo a {r['para_fa']}"
@@ -2038,7 +2132,7 @@ def main(page: ft.Page):
         anterior = estado["rec"]
         estado["rec"] = Recomendador()
         if anterior:
-            anterior.cerrar()
+            anterior.cerrar(espera=15)
         if not estado["actual"] and not estado.get("buscando"):
             mostrar(estado["seccion"])
         else:
@@ -2590,6 +2684,7 @@ def main(page: ft.Page):
     # ----- bienvenida -----
 
     def abrir_bienvenida():
+        precalentar_ayudante()
         elegido = {"usuario": None, "nombre": None, "almas": []}
         aviso_almas = parrafo("", GRIS, 13)
         campo_usuario = ft.TextField(

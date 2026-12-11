@@ -255,7 +255,7 @@ def main():
     favoritas = "favoritas" in argumentos
 
     RUTA_BD.parent.mkdir(exist_ok=True)
-    bd = sqlite3.connect(RUTA_BD)
+    bd = sqlite3.connect(RUTA_BD, timeout=60)
     bd.executescript(ESQUEMA)
     con = Conexion()
 

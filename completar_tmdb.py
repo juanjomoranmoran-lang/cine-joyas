@@ -161,6 +161,7 @@ def main():
             # La apuntamos igualmente para no volver a pedirla cada vez
             bd.execute("INSERT OR REPLACE INTO tmdb (fa_id, tmdb_id, tipo, actualizado) "
                        "VALUES (?, ?, ?, ?)", (fa_id, tmdb_id, tipo, hoy))
+            bd.commit()
             no_encontradas += 1
             continue
         if r.status_code != 200:
@@ -168,8 +169,8 @@ def main():
             continue
 
         guardar(bd, fa_id, tipo, r.json())
+        bd.commit()           # cada una por separado: nunca bloquear la base de datos
         if i % 100 == 0:
-            bd.commit()
             print(f"  {i}/{len(pendientes)}")
         time.sleep(0.05)   # un respiro mínimo; TMDb admite mucho más
 

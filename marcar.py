@@ -86,7 +86,7 @@ def main():
         return
     accion = sys.argv[1].lower()
 
-    bd = sqlite3.connect(RUTA_BD)
+    bd = sqlite3.connect(RUTA_BD, timeout=60)
     bd.create_function("sin_acentos", 1, sin_acentos)
     bd.executescript(ESQUEMA)
 

@@ -553,6 +553,23 @@ def restaurar_copia(ruta=RUTA_BD, avisar=_nada):
         if not bien:
             raise ErrorNube("La copia de Drive está dañada; no se ha tocado nada.")
         if ruta.exists():
+            # Modo WAL: lo último guardado puede estar aún en cine.db-wal. Se pasa al
+            # archivo principal y se quitan los auxiliares: si quedaran, se mezclarían
+            # con la copia nueva y la estropearían.
+            vieja = sqlite3.connect(ruta, timeout=30)
+            try:
+                vieja.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+            finally:
+                vieja.close()
+        for sufijo in ("-wal", "-shm"):
+            try:
+                ruta.with_name(ruta.name + sufijo).unlink(missing_ok=True)
+            except OSError:
+                raise ErrorNube("La base de datos sigue abierta en otro programa; no se ha "
+                                "tocado nada. Vuelve a intentarlo en un momento.")
+        if ruta.exists():
             os.replace(ruta, ruta.with_name(ruta.name + ".antes"))
         os.replace(nueva, ruta)
         RUTA_VISTOS.unlink(missing_ok=True)     # la copia no tiene lo ya mezclado: otra vez

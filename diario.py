@@ -6,7 +6,7 @@ el ordenador y el móvil pueden intercambiar sus diarios por Google Drive y qued
 los dos con lo mismo: si dos dispositivos tocan la misma película, gana el cambio
 más reciente.
 
-Las tablas votos_locales y marcas se pueden reconstruir siempre desde el diario.
+Las tablas votos_locales, marcas y quitados se pueden reconstruir siempre desde el diario.
 """
 
 import os
@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS diario (
     PRIMARY KEY (momento, dispositivo, tipo, pelicula_id));
 CREATE TABLE IF NOT EXISTS votos_locales (pelicula_id INTEGER PRIMARY KEY, nota REAL, fecha TEXT);
 CREATE TABLE IF NOT EXISTS marcas (pelicula_id INTEGER PRIMARY KEY, marca TEXT, fecha TEXT);
+CREATE TABLE IF NOT EXISTS quitados (pelicula_id INTEGER PRIMARY KEY, momento TEXT, nota_fa REAL);
 """
 
 
@@ -75,9 +76,12 @@ def preparar(bd):
 
 
 def apuntar(bd, tipo, pid, valor):
-    """tipo: 'voto' (valor = nota, o None para borrarlo) o 'marca' ('vista', 'descartar' o None)."""
+    """tipo: 'voto' (valor = nota, o None para borrarlo), 'marca' ('vista', 'descartar' o
+    None) o 'quitar' (quitar tu nota del todo, también la que venía de FilmAffinity)."""
+    momento = ahora()
     bd.execute("INSERT OR IGNORE INTO diario VALUES (?, ?, ?, ?, ?)",
-               (ahora(), dispositivo(), tipo, pid, None if valor is None else str(valor)))
+               (momento, dispositivo(), tipo, pid, None if valor is None else str(valor)))
+    return momento
 
 
 def aplicar(bd, tipo, pid, valor, momento):
@@ -90,6 +94,15 @@ def aplicar(bd, tipo, pid, valor, momento):
             bd.execute("INSERT OR REPLACE INTO votos_locales VALUES (?, ?, ?)",
                        (pid, float(valor), fecha))
             bd.execute("DELETE FROM marcas WHERE pelicula_id = ?", (pid,))
+            bd.execute("DELETE FROM quitados WHERE pelicula_id = ?", (pid,))
+    elif tipo == "quitar":
+        # Sin nota: ni la de la aplicación ni la de FilmAffinity cuentan desde este momento
+        # (si en FilmAffinity vuelves a votarla otro día, esa nota nueva sí cuenta)
+        bd.execute("DELETE FROM votos_locales WHERE pelicula_id = ?", (pid,))
+        # valor: la nota que tenía en FilmAffinity al quitarla (para saber si allí la has
+        # vuelto a votar después, y entonces esa manda)
+        bd.execute("INSERT OR REPLACE INTO quitados VALUES (?, ?, ?)",
+                   (pid, momento, None if valor in (None, "") else float(valor)))
     elif tipo == "marca":
         if valor is None:
             bd.execute("DELETE FROM marcas WHERE pelicula_id = ?", (pid,))
@@ -119,6 +132,7 @@ def reconstruir(bd):
     """Vuelve a calcular votos_locales y marcas repasando el diario en orden."""
     bd.execute("DELETE FROM votos_locales")
     bd.execute("DELETE FROM marcas")
+    bd.execute("DELETE FROM quitados")
     for momento, _, tipo, pid, valor in bd.execute(
             "SELECT momento, dispositivo, tipo, pelicula_id, valor FROM diario "
             "ORDER BY momento, dispositivo").fetchall():

@@ -118,12 +118,110 @@ JS_NOTA_GUARDADA = """
   return sel.value;
 })()
 """
+# La nota elegida ahora mismo en el desplegable («-1» = sin votar)
+JS_VALOR = """
+(function(){
+  var sel = document.querySelector('.rate-movie-box select.rating-select');
+  return sel ? sel.value : null;
+})()
+"""
+# Si FilmAffinity pidiera confirmar al quitar la nota, en una ventanita oculta el aviso
+# la dejaría parada: se contesta que sí (quitarla es justo lo que has pedido)
+JS_SIN_AVISOS = "window.confirm = function(){ return true; }; window.alert = function(){}; 1"
 JS_NOTA = """
 (function(){
   var b = document.querySelector('.rate-movie-box');
   return b ? b.getAttribute('data-user-rating') : null;
 })()
 """
+
+
+# Lo que se ve en la ventanita mientras llega FilmAffinity: así aparece al momento, sin
+# esperar a que cargue la página (que en un equipo modesto puede tardar varios segundos)
+HTML_CARGANDO = """<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+html,body{height:100%;margin:0;background:#eceef2;font-family:'Segoe UI',sans-serif}
+.c{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.t{color:#1f3a63;font-size:20px;font-weight:600;margin-bottom:8px}
+.s{color:#666;font-size:14px;max-width:360px;text-align:center;line-height:1.4}
+.r{width:28px;height:28px;border:3px solid #c9d3e3;border-top-color:#1f3a63;border-radius:50%;
+   animation:g 1s linear infinite;margin-bottom:18px}
+@keyframes g{to{transform:rotate(360deg)}}
+</style></head><body><div class="c"><div class="r"></div>
+<div class="t">Cargando FilmAffinity...</div>
+<div class="s">{texto}</div></div></body></html>"""
+TEXTO_ENTRAR = ("En un momento verás el inicio de sesión de FilmAffinity. "
+                "Cine Joyas no ve tu contraseña.")
+
+
+def ventana_propia():
+    """La ventanita de este proceso (Windows), buscada con la API de Windows y no con
+    pywebview: tocar la ventana desde este hilo a través de pywebview la dejaba colgada."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    encontrada = []
+    yo = os.getpid()
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def mirar(hwnd, _):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == yo and user32.IsWindowVisible(hwnd) and \
+                user32.GetWindowTextLengthW(hwnd) > 0:
+            encontrada.append(hwnd)
+            return False
+        return True
+    user32.EnumWindows(mirar, 0)
+    return encontrada[0] if encontrada else None
+
+
+def al_frente():
+    """Pone la ventanita delante de todo, una vez (no «siempre encima»). Windows no deja
+    que un programa en segundo plano se ponga delante sin más: la ventana de Cine Joyas
+    le da permiso (AllowSetForegroundWindow) justo antes de pedirlo y, si aun así no
+    basta, se une un instante a la entrada de la ventana que está delante."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    hwnd = None
+    for _ in range(20):                     # show() tarda un poco en hacerla visible
+        hwnd = ventana_propia()
+        if hwnd:
+            break
+        time.sleep(0.1)
+    if not hwnd:
+        return False
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)      # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        if user32.GetForegroundWindow() != hwnd:
+            delante = user32.GetForegroundWindow()
+            hilo_delante = user32.GetWindowThreadProcessId(delante, None) if delante else 0
+            mio = kernel32.GetCurrentThreadId()
+            unido = bool(hilo_delante) and hilo_delante != mio and \
+                user32.AttachThreadInput(mio, hilo_delante, True)
+            try:
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+            finally:
+                if unido:
+                    user32.AttachThreadInput(mio, hilo_delante, False)
+        if user32.GetForegroundWindow() == hwnd:
+            return True
+        # Último recurso: que parpadee en la barra de tareas para que se vea
+        class FLASHWINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("hwnd", ctypes.c_void_p),
+                        ("dwFlags", ctypes.c_uint), ("uCount", ctypes.c_uint),
+                        ("dwTimeout", ctypes.c_uint)]
+        info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), hwnd, 3 | 12, 5, 0)
+        user32.FlashWindowEx(ctypes.byref(info))
+    except Exception:
+        pass
+    return False
 
 
 ESPERA_SIN_TRABAJO = 4 * 3600  # en modo servicio, se cierra tras 4 horas sin votos
@@ -406,9 +504,9 @@ def main():
             # Sin sesión (caducó o no se marcó «recordar»): la ventanita se pone delante con
             # el inicio de sesión de FilmAffinity; al entrar, seguimos solos
             print(f"{pid}: pido iniciar sesión", flush=True)
-            cargar(URL_ENTRAR)
-            ventana.show()
+            mostrar("Inicia sesión en FilmAffinity")
             print(f"{pid}: ventanita de inicio de sesión a la vista", flush=True)
+            cargar(URL_ENTRAR)
             fin = time.time() + ESPERA_LOGIN
             vueltas = 0
             cerrando["a_mano"] = False
@@ -437,6 +535,8 @@ def main():
         if estado not in ("abierto", "sin-desplegable"):
             return "no encuentro dónde votar en la ficha"
         time.sleep(0.8)
+        if nota < 0:
+            return quitar(pid, url)
         try:
             print(f"{pid}: desplegable: {js(JS_DIAG)}", flush=True)
         except Exception:
@@ -494,6 +594,69 @@ def main():
             return "no he podido comprobarlo"
         return "FilmAffinity no ha guardado el voto"
 
+    def quitar(pid, url):
+        """Deja la película sin tu nota en FilmAffinity: en el desplegable «Tu voto», la
+        opción -1 («No vista»). Se comprueba recargando la ficha."""
+        try:
+            print(f"{pid}: desplegable: {js(JS_DIAG)}", flush=True)
+        except Exception:
+            pass
+        actual = js(JS_VALOR)
+        if str(actual) == "-1":
+            print(f"{pid}: ya estaba sin nota en FilmAffinity", flush=True)
+            return "ok"
+        js(JS_SIN_AVISOS)
+        elegido = js(JS_ELEGIR % -1)
+        print(f"{pid}: quitar nota ({actual}) -> {elegido}", flush=True)
+        if elegido == "sin-nota":
+            return "FilmAffinity no ofrece quitar la nota"
+        try:
+            en_pagina = esperar(JS_VALOR, ("-1",), 6)
+            print(f"{pid}: sin recargar, el desplegable marca {en_pagina}; {js(JS_DIAG)}",
+                  flush=True)
+        except Colgada:
+            raise
+        except Exception:
+            pass
+        time.sleep(1.5)                       # que le dé tiempo a guardarlo
+        guardada = None
+        for _ in range(2):
+            cargar(url, 25)
+            estado, _ = mirar_ficha()
+            try:
+                guardada = esperar(JS_NOTA_GUARDADA, ("-1",), 15)
+            except Colgada:
+                raise
+            except Exception:
+                guardada = None
+            if str(guardada) == "-1":
+                break
+        print(f"{pid}: al recargar, FilmAffinity tiene {guardada}; {js(JS_DIAG)}", flush=True)
+        if str(guardada) == "-1":
+            return "ok"
+        if guardada in (None, "", "null"):
+            return "no he podido comprobarlo"
+        return "FilmAffinity no ha quitado la nota"
+
+    def mostrar(titulo, texto=TEXTO_ENTRAR):
+        """Enseña la ventanita YA, con «Cargando FilmAffinity...», y la trae delante; la
+        página de FilmAffinity llega después, con la ventana ya a la vista."""
+        t0 = time.time()
+        abierta["url"] = None
+        try:
+            ventana.set_title(titulo)
+        except Exception:
+            pass
+        try:
+            ventana.load_html(HTML_CARGANDO.replace("{texto}", texto))
+        except Exception:
+            pass
+        ventana.show()
+        delante = al_frente()
+        print(f"Ventanita a la vista en {time.time() - t0:.1f} s"
+              f"{'' if delante else ' (Windows no la ha dejado ponerse delante)'}",
+              flush=True)
+
     cerrando = {"a_mano": False}
 
     def al_cerrar():
@@ -512,22 +675,31 @@ def main():
             salida.write_text(json.dumps({"turno": turno, "fin": True, "conexion": datos},
                                          ensure_ascii=False), encoding="utf-8")
         cerrando["a_mano"] = False
-        cargar(config.URL_ALMAS, 60)
-        # Sin «on_top»: cambiarlo desde este hilo tocaba la ventana fuera de su hilo con
-        # Python bloqueado y la dejaba «No responde» para siempre. show() ya la trae delante
-        ventana.show()
+        # Primero se enseña la ventanita (al momento, delante) y luego se abre la página
+        # de entrar, que es ligera. Sin «on_top»: cambiarlo desde este hilo dejaba la
+        # ventana «No responde»; para ponerla delante se usa la API de Windows (al_frente)
+        mostrar("Conectar con FilmAffinity")
         print("Conectar: ventanita a la vista", flush=True)
+        cargar(URL_ENTRAR, 40)
         fin = time.time() + ESPERA_LOGIN * 2
+        visible = True
         try:
             while time.time() < fin and not cerrando["a_mano"]:
-                time.sleep(1.5)
+                time.sleep(1)
                 try:
                     url = ventana.get_current_url() or ""
-                    if "login" in url or "filmaffinity.com" not in url:
+                    entrando = "login" in url or "filmaffinity.com" not in url
+                    if entrando and not js(JS_SESION, 10):
                         js(JS_RECORDAR, 10)
                         continue                          # está entrando: esperamos
+                    if visible:
+                        # Ya ha entrado: sus almas gemelas se leen con la ventanita
+                        # escondida (esa página es pesada y no hace falta verla)
+                        print("Conectar: sesión iniciada", flush=True)
+                        ventana.hide()
+                        visible = False
                     if "soulmates.php" not in url:
-                        cargar(config.URL_ALMAS, 60)      # ya ha entrado: a sus almas
+                        cargar(config.URL_ALMAS, 60)
                         continue
                     html = js("document.documentElement.outerHTML", 30) or ""
                 except Colgada:
@@ -582,7 +754,7 @@ def main():
             # Modo servicio: espera más votos mientras la ventana siga abierta
             ultimo, desde = turno, time.time()
             while proceso_vivo(pid_ventana) and time.time() - desde < ESPERA_SIN_TRABAJO:
-                time.sleep(1)
+                time.sleep(0.25)        # leer un archivo pequeño: no cuesta nada
                 nuevo, mas = leer_pedido(entrada)
                 if nuevo is not None and nuevo != ultimo and mas:
                     print(f"Turno {nuevo}: " + ("conectar" if mas == "conectar"
@@ -597,8 +769,12 @@ def main():
             ventana.destroy()
 
     CARPETA_NAVEGADOR.mkdir(parents=True, exist_ok=True)
-    ventana = webview.create_window("Votar en FilmAffinity", "about:blank",
-                                    width=520, height=760, hidden=True)
+    conectar_ya = votos == "conectar"
+    ventana = webview.create_window(
+        "Conectar con FilmAffinity" if conectar_ya else "Votar en FilmAffinity",
+        html=HTML_CARGANDO.replace("{texto}", TEXTO_ENTRAR) if conectar_ya else None,
+        url=None if conectar_ya else "about:blank",
+        width=520, height=760, hidden=not conectar_ya)
     ventana.events.loaded += al_cargar
     if pid_ventana:
         ventana.events.closing += al_cerrar

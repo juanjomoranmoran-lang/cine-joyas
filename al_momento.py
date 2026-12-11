@@ -104,6 +104,7 @@ def completar_ficha(fa_id):
                 return False
             bd.execute("INSERT OR IGNORE INTO correspondencias (fa_id, tmdb_pelicula) "
                        "VALUES (?, ?)", (fa_id, peli))
+            bd.commit()       # nada a medias mientras se espera a TMDb
         tipo, tmdb_id = ("pelicula", peli) if peli else ("serie", serie)
         ruta = f"/movie/{tmdb_id}" if peli else f"/tv/{tmdb_id}"
         r = completar_tmdb.pedir(sesion, ruta, language="es-ES",
@@ -338,6 +339,7 @@ def buscar_tmdb(texto):
                         "conocida_por": [k.get("title") or k.get("name")
                                          for k in p.get("known_for", [])[:3]
                                          if k.get("title") or k.get("name")]})
+            bd.commit()       # nada a medias mientras se espera a TMDb
             r = completar_tmdb.pedir(sesion, "/search/movie", query=texto, language="es-ES",
                                      include_adult="false")
             if r.status_code == 200:

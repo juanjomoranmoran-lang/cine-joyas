@@ -50,8 +50,8 @@ def main():
             datos = r.json().get("belongs_to_collection")
             coleccion = datos["id"] if datos else None
         bd.execute("INSERT OR REPLACE INTO tmdb_coleccion VALUES (?, ?)", (fa_id, coleccion))
+        bd.commit()           # cada una por separado: nunca bloquear la base de datos
         if i % 200 == 0:
-            bd.commit()
             print(f"  {i}/{len(pendientes)}")
         time.sleep(0.03)
     bd.commit()
@@ -74,6 +74,7 @@ def main():
             bd.execute("INSERT OR REPLACE INTO coleccion_partes VALUES (?, ?, ?, ?, ?)",
                        (coleccion, parte["id"], parte.get("title"),
                         parte.get("release_date"), parte.get("poster_path")))
+        bd.commit()
         time.sleep(0.03)
     bd.commit()
 

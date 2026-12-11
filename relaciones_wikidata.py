@@ -119,6 +119,7 @@ def main():
                 a, b = b, a
             bd.execute("INSERT OR IGNORE INTO relaciones (pelicula_id, tipo, otra_id) "
                        "VALUES (?, ?, ?)", (a, tipo, b))
+        bd.commit()           # nada a medias mientras se espera a Wikidata
 
     # 2. Series de películas
     print("Consultando series de películas (P179)...")
@@ -149,6 +150,7 @@ def main():
         bd.execute("UPDATE relaciones SET titulo = ? WHERE pelicula_id = ?", (titulo, fa))
         bd.execute("UPDATE relaciones SET titulo_otra = ? WHERE otra_id = ?", (titulo, fa))
         bd.execute("UPDATE series_wd SET titulo = ? WHERE pelicula_id = ?", (titulo, fa))
+    bd.commit()
 
     # 4. Nombres de las series que tienen al menos una película que conocemos
     series = [s for (s,) in bd.execute(
@@ -161,6 +163,7 @@ def main():
             nombre = valor(f, "nombre")
             if serie and nombre and nombre != serie:
                 bd.execute("UPDATE series_wd SET nombre = ? WHERE serie = ?", (nombre, serie))
+        bd.commit()
         time.sleep(1)
     bd.commit()
 

@@ -248,7 +248,7 @@ def main():
         print("Ninguna corriente coincide con ese nombre.")
         return
 
-    bd = sqlite3.connect(RUTA_BD)
+    bd = sqlite3.connect(RUTA_BD, timeout=60)
     bd.executescript(ESQUEMA_VOTOS)
     bd.executescript(ESQUEMA)
     hoy = date.today().isoformat()

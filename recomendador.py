@@ -14,12 +14,15 @@ Uso en la consola:
     python recomendador.py almas             -> cuánto coincide contigo cada alma gemela
 Se pueden combinar:  python recomendador.py documentales joyas 1990
 """
+import contextlib
 import csv
 import json
 import math
 import random
 import sqlite3
 import sys
+import threading
+import time
 import unicodedata
 from collections import defaultdict
 from datetime import date
@@ -338,10 +341,14 @@ class Recomendador:
         # Con espera: el gestor escribe a la vez y, sin ella, un voto podía fallar con
         # «database is locked» a los 5 segundos
         self.bd = sqlite3.connect(ruta, check_same_thread=False, timeout=30)
+        # La conexión se comparte entre hilos: las escrituras van de una en una y nunca
+        # dejan una transacción abierta (eso bloqueaba al gestor y a la propia ventana)
+        self._cerrojo = threading.RLock()
         bd = self.bd
         diario.preparar(bd)     # votos y marcas de la aplicación, con su historial
         self.votos = {pid: (nota, fecha) for pid, nota, fecha in bd.execute(
             "SELECT pelicula_id, nota, fecha FROM votos WHERE usuario_id = ?", (MI_USUARIO,))}
+        self.quitar_en_fa = self._aplicar_quitados()
         self.votos_fa = dict((pid, v[0]) for pid, v in self.votos.items())
         self.locales = self._cargar_votos_locales()
         marca = (str(ruta), huella(bd))
@@ -453,24 +460,55 @@ class Recomendador:
                 "sin_votar": [self._fila(p) for p in sin_votar],
                 "favoritas": [con_cuando(p) for p in favoritas[:40]]}
 
+    @contextlib.contextmanager
+    def guardando(self):
+        """Para escribir en la base de datos: de una en una, y o se guarda todo o nada."""
+        with self._cerrojo:
+            self._empezar_escritura()
+            try:
+                yield self.bd
+                self.bd.commit()
+            except BaseException:
+                try:
+                    self.bd.rollback()
+                except sqlite3.Error:
+                    pass
+                raise
+
+    def _empezar_escritura(self):
+        """Se queda con el turno de escritura antes de tocar nada. Si otro programa está
+        escribiendo, espera (hasta 30 s); si la lectura de otro hilo se había quedado
+        con una foto vieja de la base de datos, lo vuelve a intentar en un momento."""
+        for intento in range(6):
+            try:
+                if not self.bd.in_transaction:
+                    self.bd.execute("BEGIN IMMEDIATE")
+                return
+            except sqlite3.OperationalError as error:
+                if "locked" not in str(error) and "busy" not in str(error):
+                    raise
+                if intento == 5:
+                    raise
+                time.sleep(0.3 * (intento + 1))
+
     def marcadas(self):
         return {pid for (pid,) in self.bd.execute("SELECT pelicula_id FROM marcas")}
 
     def marcar(self, pid, marca):
         """marca: 'vista', 'descartar' o 'interesa' (tu lista «Me interesan»)."""
-        diario.apuntar(self.bd, "marca", pid, marca)
-        self.bd.execute("INSERT OR REPLACE INTO marcas VALUES (?, ?, ?)",
-                        (pid, marca, date.today().isoformat()))
-        self.bd.commit()
+        with self.guardando():
+            diario.apuntar(self.bd, "marca", pid, marca)
+            self.bd.execute("INSERT OR REPLACE INTO marcas VALUES (?, ?, ?)",
+                            (pid, marca, date.today().isoformat()))
 
     def marca(self, pid):
         fila = self.bd.execute("SELECT marca FROM marcas WHERE pelicula_id = ?", (pid,)).fetchone()
         return fila[0] if fila else None
 
     def quitar_marca(self, pid):
-        diario.apuntar(self.bd, "marca", pid, None)
-        self.bd.execute("DELETE FROM marcas WHERE pelicula_id = ?", (pid,))
-        self.bd.commit()
+        with self.guardando():
+            diario.apuntar(self.bd, "marca", pid, None)
+            self.bd.execute("DELETE FROM marcas WHERE pelicula_id = ?", (pid,))
 
     def cuantas_interesan(self):
         return self.bd.execute("SELECT COUNT(*) FROM marcas WHERE marca = 'interesa'"
@@ -1154,13 +1192,17 @@ class Recomendador:
                 "ON c.tmdb_pelicula = -m.pelicula_id WHERE m.pelicula_id < 0").fetchall()
         except sqlite3.OperationalError:
             return
-        for negativo, fa in filas:
-            if fa in self.fichas:
-                self.bd.execute("UPDATE OR IGNORE marcas SET pelicula_id = ? "
-                                "WHERE pelicula_id = ?", (fa, negativo))
-                self.bd.execute("DELETE FROM marcas WHERE pelicula_id = ?", (negativo,))
-        if filas:
-            self.bd.commit()
+        filas = [(negativo, fa) for negativo, fa in filas if fa in self.fichas]
+        if not filas:
+            return
+        try:
+            with self.guardando():
+                for negativo, fa in filas:
+                    self.bd.execute("UPDATE OR IGNORE marcas SET pelicula_id = ? "
+                                    "WHERE pelicula_id = ?", (fa, negativo))
+                    self.bd.execute("DELETE FROM marcas WHERE pelicula_id = ?", (negativo,))
+        except sqlite3.OperationalError:
+            pass        # base de datos ocupada: se hará la próxima vez, no es urgente
 
     def _fila_tmdb(self, pid):
         """Datos breves de una película que solo conocemos por TMDb (id en negativo)."""
@@ -1426,48 +1468,109 @@ class Recomendador:
 
     def _cargar_votos_locales(self):
         """Tus votos con decimales. Ganan a los de FilmAffinity salvo que allí hayas
-        cambiado de opinión después (una diferencia de un punto o más)."""
+        cambiado de opinión después (una diferencia de un punto o más, votada allí otro día
+        posterior). Antes bastaba la diferencia: al cambiar una nota aquí, hasta que
+        llegaba a FilmAffinity, al recargar volvía la de antes."""
         self.bd.execute("CREATE TABLE IF NOT EXISTS votos_locales "
                         "(pelicula_id INTEGER PRIMARY KEY, nota REAL, fecha TEXT)")
         locales = {}
         for pid, nota, fecha in self.bd.execute(
                 "SELECT pelicula_id, nota, fecha FROM votos_locales"):
             en_fa = self.votos_fa.get(pid)
-            if en_fa is not None and abs(en_fa - nota) >= 1:
+            fecha_fa = self.votos.get(pid, (None, None))[1]
+            if en_fa is not None and abs(en_fa - nota) >= 1 and (fecha_fa or "") > (fecha or ""):
                 continue        # en la web pusiste otra nota: manda la de FilmAffinity
             locales[pid] = nota
             self.votos[pid] = (nota, fecha)
         return locales
 
+    def _aplicar_quitados(self):
+        """Las películas a las que quitaste la nota no cuentan como vistas, aunque el gestor
+        vuelva a traer de FilmAffinity la nota de antes (si aún no se ha podido quitar allí).
+        Si en FilmAffinity la has votado de nuevo después (otra nota, u otro día), manda esa.
+        Devuelve {película: nota que FilmAffinity aún tiene y hay que quitar allí}."""
+        pendientes = {}
+        for pid, momento, nota_antes in self.bd.execute(
+                "SELECT pelicula_id, momento, nota_fa FROM quitados").fetchall():
+            v = self.votos.get(pid)
+            if v is None:
+                continue
+            if nota_antes is not None:
+                sigue = v[0] == nota_antes
+            else:
+                sigue = (v[1] or "") <= (momento or "")[:10]
+            if sigue:
+                del self.votos[pid]
+                pendientes[pid] = v[0]
+        return pendientes
+
     def votar(self, pid, nota):
         hoy = date.today().isoformat()
-        diario.apuntar(self.bd, "voto", pid, nota)
-        self.bd.execute("INSERT OR REPLACE INTO votos_locales VALUES (?, ?, ?)",
-                        (pid, nota, hoy))
-        self.bd.execute("DELETE FROM marcas WHERE pelicula_id = ?", (pid,))
-        self.bd.commit()
+        with self.guardando():
+            diario.apuntar(self.bd, "voto", pid, nota)
+            self.bd.execute("INSERT OR REPLACE INTO votos_locales VALUES (?, ?, ?)",
+                            (pid, nota, hoy))
+            self.bd.execute("DELETE FROM marcas WHERE pelicula_id = ?", (pid,))
+            self.bd.execute("DELETE FROM quitados WHERE pelicula_id = ?", (pid,))
         self.locales[pid] = nota
         self.votos[pid] = (nota, hoy)
+        # Si FilmAffinity aún tenía la nota que quitaste, ahora vuelve a contar (y si es
+        # distinta de la nueva, se corrige allí como cualquier otro voto)
+        nota_fa = self.quitar_en_fa.pop(pid, None)
+        if nota_fa is not None:
+            self.votos_fa[pid] = nota_fa
+
+    def quitar_voto(self, pid):
+        """Deja la película sin tu nota: la de la aplicación y la que venía de FilmAffinity.
+        Ya no cuenta como vista. Queda en el diario (para los demás equipos, por Google
+        Drive) y, si FilmAffinity la tenía, pendiente de quitarla también allí."""
+        en_fa = self.votos_fa.get(pid, self.quitar_en_fa.get(pid))
+        with self.guardando():
+            momento = diario.apuntar(self.bd, "quitar", pid, en_fa)
+            self.bd.execute("DELETE FROM votos_locales WHERE pelicula_id = ?", (pid,))
+            self.bd.execute("INSERT OR REPLACE INTO quitados VALUES (?, ?, ?)",
+                            (pid, momento, en_fa))
+        self.locales.pop(pid, None)
+        self.votos.pop(pid, None)
+        self.votos_fa.pop(pid, None)
+        if en_fa is not None:
+            self.quitar_en_fa[pid] = en_fa
+        return en_fa is not None
+
+    def quitado_en_fa(self, pid):
+        """votar_fa.py ya ha quitado la nota en FilmAffinity: deja de estar pendiente."""
+        with self.guardando():
+            self.bd.execute("DELETE FROM votos WHERE usuario_id = ? AND pelicula_id = ?",
+                            (MI_USUARIO, pid))
+        self.quitar_en_fa.pop(pid, None)
 
     def voto_en_fa(self, pid, nota):
         """votar_fa.py ha puesto ya este voto en FilmAffinity: queda igual que si lo hubiera
         descargado el gestor, así que deja de estar pendiente."""
         hoy = date.today().isoformat()
-        self.bd.execute("INSERT OR REPLACE INTO votos (usuario_id, pelicula_id, nota, fecha) "
-                        "VALUES (?, ?, ?, ?)", (MI_USUARIO, pid, nota, hoy))
-        self.bd.commit()
+        with self.guardando():
+            self.bd.execute("INSERT OR REPLACE INTO votos (usuario_id, pelicula_id, nota, fecha) "
+                            "VALUES (?, ?, ?, ?)", (MI_USUARIO, pid, nota, hoy))
         self.votos_fa[pid] = nota
 
-    def cerrar(self):
-        try:
-            self.bd.close()
-        except Exception:
-            pass
+    def cerrar(self, espera=0):
+        """espera: segundos antes de cerrar, para que terminen los hilos que aún la usan
+        (al recargar, la ventana puede estar pintando con el recomendador anterior)."""
+        if espera:
+            temporizador = threading.Timer(espera, self.cerrar)
+            temporizador.daemon = True
+            temporizador.start()
+            return
+        with self._cerrojo:
+            try:
+                self.bd.close()
+            except Exception:
+                pass
 
     def borrar_voto(self, pid):
-        diario.apuntar(self.bd, "voto", pid, None)
-        self.bd.execute("DELETE FROM votos_locales WHERE pelicula_id = ?", (pid,))
-        self.bd.commit()
+        with self.guardando():
+            diario.apuntar(self.bd, "voto", pid, None)
+            self.bd.execute("DELETE FROM votos_locales WHERE pelicula_id = ?", (pid,))
         self.locales.pop(pid, None)
         if pid in self.votos_fa:
             fila = self.bd.execute("SELECT nota, fecha FROM votos WHERE usuario_id = ? "
@@ -1479,6 +1582,14 @@ class Recomendador:
     def votos_pendientes_fa(self):
         """Lo que has votado en la aplicación y aún falta votar (o corregir) en FilmAffinity."""
         pendientes = []
+        for pid, en_fa in self.quitar_en_fa.items():
+            fila = self._fila(pid)
+            momento = self.bd.execute("SELECT momento FROM quitados WHERE pelicula_id = ?",
+                                      (pid,)).fetchone()
+            fila.update({"para_fa": None, "en_fa": en_fa, "quitar": True,
+                         "url": f"https://www.filmaffinity.com/es/film{pid}.html",
+                         "fecha_voto": (momento[0] or "")[:10] if momento else ""})
+            pendientes.append(fila)
         for pid in self.locales:
             v = self.estado_voto(pid)
             if v["pendiente_fa"]:
@@ -1500,7 +1611,9 @@ class Recomendador:
         pendiente = local and (en_fa is None or en_fa not in compatibles)
         return {"nota": nota, "en_fa": en_fa, "local": local,
                 "para_fa": nota_para_fa(nota) if nota is not None else None,
-                "pendiente_fa": pendiente}
+                "pendiente_fa": pendiente,
+                # Le quitaste la nota y FilmAffinity aún la tiene (la que sería)
+                "quitar_fa": self.quitar_en_fa.get(pid)}
 
     def lista_almas(self):
         almas = self.almas

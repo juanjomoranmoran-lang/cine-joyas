@@ -119,8 +119,8 @@ def main():
         if r.status_code == 200:
             guardar(bd, fa_id, r.json())
         bd.execute("INSERT OR REPLACE INTO creditos_hechos VALUES (?, ?)", (fa_id, hoy))
+        bd.commit()           # cada una por separado: nunca bloquear la base de datos
         if i % 200 == 0:
-            bd.commit()
             print(f"  {i}/{len(pendientes)}")
         time.sleep(0.03)
     bd.commit()
