@@ -9,6 +9,7 @@ más reciente.
 Las tablas votos_locales y marcas se pueden reconstruir siempre desde el diario.
 """
 
+import os
 import socket
 import sqlite3
 import uuid
@@ -26,16 +27,33 @@ CREATE TABLE IF NOT EXISTS marcas (pelicula_id INTEGER PRIMARY KEY, marca TEXT, 
 """
 
 
+# Se guarda también fuera de la carpeta de la aplicación: así el mismo ordenador es
+# siempre el mismo «equipo», aunque se descomprima Cine Joyas en otra carpeta (antes cada
+# carpeta nueva contaba como un equipo distinto en Google Drive)
+RUTA_EQUIPO = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
+               / "CineJoyas" / "dispositivo.txt")
+
+
 def dispositivo():
     """Identificador fijo de este equipo (se crea la primera vez)."""
-    try:
-        return RUTA_DISPOSITIVO.read_text(encoding="utf-8").strip()
-    except OSError:
+    for ruta in (RUTA_EQUIPO, RUTA_DISPOSITIVO):
+        try:
+            ident = ruta.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if ident:
+            break
+    else:
         nombre = "".join(c for c in socket.gethostname() if c.isalnum())[:20] or "equipo"
         ident = f"{nombre}-{uuid.uuid4().hex[:8]}"
-        RUTA_DISPOSITIVO.parent.mkdir(exist_ok=True)
-        RUTA_DISPOSITIVO.write_text(ident, encoding="utf-8")
-        return ident
+    for ruta in (RUTA_EQUIPO, RUTA_DISPOSITIVO):
+        try:
+            if not ruta.exists() or ruta.read_text(encoding="utf-8").strip() != ident:
+                ruta.parent.mkdir(parents=True, exist_ok=True)
+                ruta.write_text(ident, encoding="utf-8")
+        except OSError:
+            pass
+    return ident
 
 
 def ahora():
@@ -110,7 +128,7 @@ def reconstruir(bd):
 
 if __name__ == "__main__":
     from descargar_votos import RUTA_BD
-    con = sqlite3.connect(RUTA_BD)
+    con = sqlite3.connect(RUTA_BD, timeout=30)
     preparar(con)
     total, mias = (con.execute("SELECT COUNT(*), SUM(dispositivo = ?) FROM diario",
                                (dispositivo(),)).fetchone())

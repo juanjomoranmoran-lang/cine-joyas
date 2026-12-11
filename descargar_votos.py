@@ -161,8 +161,15 @@ def ya_conocidos(bd, usuario_id, votos):
     return True
 
 
+def total_votos(html):
+    """Cuántos votos tiene la lista, según el contador de la propia página."""
+    m = (re.search(r'class="count">\s*([\d.]+)\s*<', html)
+         or re.search(r'text-primary">([\d.]+)</div>\s*Votos', html))
+    return int(m.group(1).replace(".", "")) if m else None
+
+
 def descargar_lista(con, bd, usuario_id, favoritas, filtro=None, nota_corte=7, desde=None,
-                    primera=1, progreso=None, completa=False, al_guardar=None):
+                    primera=1, progreso=None, completa=False, al_guardar=None, ultima=None):
     """Descarga una lista de votos. Devuelve cuántos ha leído.
     desde: fecha 'AAAA-MM-DD'; si se indica, solo trae los votos de esa fecha en adelante.
     primera: página por la que empezar (para continuar una descarga a medias).
@@ -170,7 +177,8 @@ def descargar_lista(con, bd, usuario_id, favoritas, filtro=None, nota_corte=7, d
     la que habría que seguir, o None si la lista se ha leído hasta el final.
     completa: no parar al encontrar una página ya conocida (primera descarga, o una que
     se cortó a medias).
-    al_guardar: función a la que se avisa con el número de cada página guardada."""
+    al_guardar: función a la que se avisa con el número de cada página guardada.
+    ultima: si se indica, no pasa de esa página (para leer una lista en dos tandas)."""
     orden = "rating" if favoritas else "rating-date"
     pagina, total, leidos = primera, primera, 0
     if progreso is not None:
@@ -192,6 +200,9 @@ def descargar_lista(con, bd, usuario_id, favoritas, filtro=None, nota_corte=7, d
                 break
             if not desde:
                 print(f"  La lista tiene {total} páginas (hasta {total * 50} votos)")
+                cuantos = total_votos(r.text)
+                if cuantos:
+                    print(f"  Total: {cuantos:,} votos".replace(",", "."))
         if not votos:
             break
 
@@ -220,6 +231,10 @@ def descargar_lista(con, bd, usuario_id, favoritas, filtro=None, nota_corte=7, d
         aviso = f" ({cambios} notas cambiadas)" if cambios else ""
         print(f"  Página {pagina}/{total}: {len(votos)} votos{aviso}")
 
+        if ultima and pagina >= ultima and pagina < total:
+            if progreso is not None:
+                progreso["pagina"] = pagina + 1
+            break
         if favoritas and min(v["nota"] for v in votos) < nota_corte:
             print(f"  Ya hemos bajado del {nota_corte}: paro aquí.")
             if progreso is not None:

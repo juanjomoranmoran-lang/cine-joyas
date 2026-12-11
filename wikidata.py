@@ -45,7 +45,7 @@ def main():
     r.raise_for_status()
     filas = r.json()["results"]["bindings"]
 
-    bd = sqlite3.connect(RUTA_BD)
+    bd = sqlite3.connect(RUTA_BD, timeout=60)
     bd.executescript(ESQUEMA_VOTOS)
     bd.executescript(ESQUEMA)
 

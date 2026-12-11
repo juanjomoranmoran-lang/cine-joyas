@@ -1,0 +1,18 @@
+﻿CINE JOYAS - recomendador de cine para usuarios de FilmAffinity
+===============================================================
+
+CÓMO SE USA
+1. Abre «Cine Joyas.exe».
+   Si Windows avisa de «editor desconocido»: Más información > Ejecutar de todas formas.
+2. La primera vez, pulsa «Conectar con FilmAffinity» e inicia sesión en la
+   ventanita que se abre (el programa no ve tu contraseña). Al entrar, lee tus
+   almas gemelas y la ventanita se cierra sola.
+3. En unos minutos tendrás recomendaciones; el resto se completa en segundo
+   plano, despacio, para no molestar a FilmAffinity.
+
+TUS DATOS
+Se guardan en la carpeta «datos» y en el archivo «.env», junto al programa.
+Para actualizar a una versión nueva, copia esa carpeta y ese archivo a la
+nueva, o usa la copia de Google Drive (Ajustes).
+
+Más información: https://github.com/juanjomoranmoran-lang/cine-joyas

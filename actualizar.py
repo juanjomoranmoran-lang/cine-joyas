@@ -1,0 +1,168 @@
+"""
+Cine Joyas: actualizaciones automáticas desde las versiones publicadas en GitHub.
+
+Al abrir la ventana (una vez al día como mucho) pregunta a GitHub cuál es la última
+versión publicada. Si hay una más nueva, la ventana lo avisa; al aceptar, se descarga el
+zip portable, se cierra Cine Joyas, se copian los archivos nuevos encima (tus datos, en
+la carpeta datos\\, no se tocan) y se vuelve a abrir.
+
+Solo funciona en el ejecutable (Cine Joyas.exe). Con Python, se actualiza con git.
+A GitHub solo se le pregunta por la última versión: no se envía nada tuyo.
+
+Uso en la consola:
+    python actualizar.py        -> dice si hay una versión nueva
+"""
+import os
+import shutil
+import subprocess
+import tempfile
+import zipfile
+from datetime import date
+from pathlib import Path
+
+import requests
+
+import config
+
+REPOSITORIO = "juanjomoranmoran-lang/cine-joyas"
+API = f"https://api.github.com/repos/{REPOSITORIO}/releases/latest"
+SUFIJO_ZIP = "-windows-portable.zip"
+EXE = "Cine Joyas.exe"
+CARPETA = config.CARPETA_APP / "datos" / "actualizacion"
+
+
+class ErrorActualizacion(Exception):
+    pass
+
+
+def _numeros(texto):
+    """«v1.2.10» -> (1, 2, 10), para comparar versiones."""
+    partes = []
+    for trozo in str(texto).lstrip("vV").split("."):
+        digitos = "".join(c for c in trozo if c.isdigit())
+        partes.append(int(digitos) if digitos else 0)
+    return tuple(partes + [0] * (3 - len(partes)))
+
+
+def es_mas_nueva(version):
+    return _numeros(version) > _numeros(config.VERSION)
+
+
+def puede_instalar():
+    """Solo el ejecutable de Windows se reemplaza solo."""
+    return config.CONGELADA and os.name == "nt"
+
+
+def comprobar(forzar=False):
+    """La última versión publicada si es más nueva que esta: {"version", "notas", "url",
+    "tamano"}; None si no hay nada nuevo (o si ya se miró hoy y no se fuerza)."""
+    hoy = date.today().isoformat()
+    if not forzar and config.leer("actualizacion_mirada") == hoy:
+        return None
+    try:
+        r = requests.get(API, timeout=15, headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"CineJoyas/{config.VERSION}"})
+    except requests.RequestException as error:
+        raise ErrorActualizacion(f"No he podido preguntar a GitHub ({error}).")
+    if r.status_code == 404:
+        raise ErrorActualizacion("Todavía no hay ninguna versión publicada.")
+    if r.status_code != 200:
+        raise ErrorActualizacion(f"GitHub ha contestado con un error ({r.status_code}).")
+    config.guardar("actualizacion_mirada", hoy)
+    datos = r.json()
+    version = (datos.get("tag_name") or "").lstrip("vV")
+    if not version or not es_mas_nueva(version):
+        return None
+    zip_ = next((a for a in datos.get("assets", [])
+                 if a.get("name", "").endswith(SUFIJO_ZIP)), None)
+    if not zip_:
+        return None
+    return {"version": version, "notas": (datos.get("body") or "").strip(),
+            "url": zip_["browser_download_url"], "tamano": zip_.get("size") or 0}
+
+
+def descargar(info, avisar=lambda texto, fraccion=None: None):
+    """Baja y descomprime la versión nueva. Devuelve la carpeta que contiene el .exe."""
+    if CARPETA.exists():
+        shutil.rmtree(CARPETA, ignore_errors=True)
+    CARPETA.mkdir(parents=True)
+    archivo = CARPETA / f"CineJoyas-{info['version']}.zip"
+    try:
+        with requests.get(info["url"], stream=True, timeout=30,
+                          headers={"User-Agent": f"CineJoyas/{config.VERSION}"}) as r:
+            r.raise_for_status()
+            total = int(r.headers.get("Content-Length") or info.get("tamano") or 0)
+            hecho = 0
+            with open(archivo, "wb") as salida:
+                for trozo in r.iter_content(1024 * 256):
+                    salida.write(trozo)
+                    hecho += len(trozo)
+                    if total:
+                        avisar(f"Descargando la versión {info['version']}... "
+                               f"{hecho * 100 // total} %", hecho / total)
+    except requests.RequestException as error:
+        raise ErrorActualizacion(f"No he podido descargarla ({error}).")
+    avisar("Descomprimiendo...", None)
+    destino = CARPETA / "nueva"
+    try:
+        with zipfile.ZipFile(archivo) as z:
+            z.extractall(destino)
+    except zipfile.BadZipFile:
+        raise ErrorActualizacion("El archivo descargado está dañado.")
+    archivo.unlink(missing_ok=True)
+    for exe in destino.rglob(EXE):
+        return exe.parent
+    raise ErrorActualizacion("El paquete descargado no trae «Cine Joyas.exe».")
+
+
+def instalar(carpeta_nueva):
+    """Deja preparado el relevo: un pequeño guion que espera a que se cierre Cine Joyas,
+    copia los archivos nuevos encima y la vuelve a abrir. Después hay que cerrar la app."""
+    if not puede_instalar():
+        raise ErrorActualizacion("Solo el ejecutable de Windows se actualiza solo.")
+    destino = config.CARPETA_APP
+    pid = os.getpid()
+    guion = Path(tempfile.gettempdir()) / "cine_joyas_actualizar.cmd"
+    guion.write_text(f"""@echo off
+chcp 65001 >nul
+rem Cine Joyas: termina la actualización cuando la ventana se ha cerrado
+set /a vueltas=0
+:espera
+tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul
+if not errorlevel 1 (
+  set /a vueltas+=1
+  if %vueltas% lss 60 (ping -n 2 127.0.0.1 >nul & goto espera)
+)
+ping -n 3 127.0.0.1 >nul
+robocopy "{carpeta_nueva}" "{destino}" /E /R:20 /W:1 /NFL /NDL /NJH /NJS /NP >nul
+start "" "{destino / EXE}"
+rmdir /s /q "{CARPETA}" >nul 2>&1
+del "%~f0"
+""", encoding="utf-8")
+    base = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    orden = ["cmd", "/c", str(guion)]
+    try:
+        # Fuera del «trabajo» de la ventana, para que siga vivo cuando ella se cierre
+        subprocess.Popen(orden, close_fds=True,
+                         creationflags=base | subprocess.CREATE_BREAKAWAY_FROM_JOB)
+    except OSError:
+        subprocess.Popen(orden, close_fds=True, creationflags=base)
+
+
+def main():
+    try:
+        info = comprobar(forzar=True)
+    except ErrorActualizacion as error:
+        print(error)
+        return
+    if info:
+        print(f"Hay una versión nueva: {info['version']} (tienes la {config.VERSION}).")
+        if info["notas"]:
+            print(info["notas"])
+    else:
+        print(f"Tienes la última versión ({config.VERSION}).")
+
+
+if __name__ == "__main__":
+    main()

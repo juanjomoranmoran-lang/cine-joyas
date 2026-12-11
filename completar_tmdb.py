@@ -48,11 +48,11 @@ MODALIDADES = {"flatrate": "Suscripción", "rent": "Alquiler", "buy": "Compra",
 
 
 def leer_token():
-    """Lee el token del archivo .env, que no se sube a GitHub."""
-    for linea in Path(".env").read_text(encoding="utf-8").splitlines():
-        if linea.startswith("TMDB_TOKEN="):
-            return linea.split("=", 1)[1].strip()
-    raise SystemExit("No encuentro TMDB_TOKEN en el archivo .env")
+    """La clave de Ajustes (.env, que no se sube a GitHub) o la incluida en el ejecutable."""
+    token = config.token_tmdb()
+    if not token:
+        raise SystemExit("No encuentro la clave de TMDb (TMDB_TOKEN en el archivo .env)")
+    return token
 
 
 def pedir(sesion, ruta, **parametros):
@@ -112,7 +112,7 @@ def main():
     token = leer_token()
     hoy = date.today().isoformat()
 
-    bd = sqlite3.connect(RUTA_BD)
+    bd = sqlite3.connect(RUTA_BD, timeout=60)
     bd.executescript(ESQUEMA_VOTOS)
     bd.executescript(ESQUEMA_WIKIDATA)
     bd.executescript(ESQUEMA)

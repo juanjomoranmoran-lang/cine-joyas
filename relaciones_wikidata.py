@@ -11,6 +11,8 @@ import time
 
 import requests
 
+import config  # noqa: F401  (para que su salida llegue a la ventana)
+
 from descargar_votos import RUTA_BD
 
 URL = "https://query.wikidata.org/sparql"

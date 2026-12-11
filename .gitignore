@@ -226,3 +226,7 @@ mediciones.csv
 estado_gestor.json
 registro_gestor.csv
 informe_limites.txt
+salida_gestor.txt
+
+# Clave de TMDb que construir.ps1 mete en el ejecutable (nunca a GitHub)
+clave_incluida.py

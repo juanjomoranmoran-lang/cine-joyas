@@ -4,10 +4,13 @@ Estilo claro de ficha clásica: barra azul, paneles blancos, enlaces en azul y c
 
 Uso:  python ventana.py
 """
+import contextvars
+import json
 import os
+import re
 import sqlite3
 import subprocess
-import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -17,8 +20,12 @@ import flet as ft
 import config
 import jellyfin
 import nube
+import actualizar
+import al_momento
+import segundo_plano
+from progreso import PASOS, Progreso
 
-from recomendador import Recomendador, opciones_vacias, nota_corta
+from recomendador import Recomendador, opciones_vacias, nota_corta, fecha_larga, sin_acentos
 
 # ---------- paleta ----------
 FONDO = "#eceef1"        # fondo general
@@ -34,12 +41,16 @@ JELLYFIN = "#7b4fb0"     # morado de Jellyfin
 LINEA = "#d9dde2"
 CAJA_MEDIA = "#2f6aa8"   # caja de la nota media
 CAJA_TUYA = "#d2561d"    # caja de tu nota
+POSTER_GRANDE = "https://image.tmdb.org/t/p/w342"
+FOTO_GRANDE = "https://image.tmdb.org/t/p/w185"
+NARANJA = "#f08a4b"      # progreso de la sincronización
+VERDE = "#2e8b57"        # pasos terminados
 FUENTE = "Segoe UI"
 
 SECCIONES = [
-    ("Películas", {}),
-    ("Joyas", {"joyas": True}),
-    ("Clásicos", {"antes_de": 1970}),
+    ("Recomendadas", {}),
+    ("Sugerencias", {"sugerencias": True}),
+    ("Me interesan", {"interesan": True}),
     ("Documentales", {"documentales": True}),
     ("Series", {"series": True}),
     ("Volver a ver", {"volver": True}),
@@ -48,8 +59,13 @@ SECCIONES = [
     ("Por votar en FA", {"pendientes": True}),
 ]
 # Secciones donde se puede filtrar por década y país
-FILTRABLES = {"Películas", "Joyas", "Clásicos", "Documentales", "Series", "Mi Jellyfin"}
-CARPETA = Path(__file__).resolve().parent
+FILTRABLES = {"Recomendadas", "Documentales", "Series", "Mi Jellyfin"}
+# Secciones sin pestaña propia: se abren desde otro sitio y su pestaña solo se ve mientras estás en ellas
+SIN_PESTANA = {"Almas gemelas"}
+CLASICOS, ANTES_DE_CLASICOS = "clasicos", 1970
+CARPETA = config.CARPETA_APP
+POR_TANDA = 20           # recomendaciones que se añaden cada vez que llegas al final
+TOPE_LISTA = 1000
 
 
 def nota_es(valor):
@@ -60,7 +76,39 @@ def miles(n):
     return f"{n:,}".replace(",", ".")
 
 
+def despertar_al_actualizar(page):
+    """Flet 1.1 encola los cambios de pantalla en una cola de asyncio que no es segura
+    entre hilos: si se actualiza desde una tarea en segundo plano (la sincronización,
+    Drive, Jellyfin...), el cambio se queda esperando hasta el siguiente evento de la
+    ventana, como maximizarla. Aquí, tras cada envío hecho fuera del hilo principal,
+    se despierta el bucle de Flet para que lo mande en el acto."""
+    try:
+        conexion = page.session.connection
+        bucle = conexion.loop
+        enviar = conexion.send_message
+    except AttributeError:
+        return
+
+    def enviar_y_despertar(mensaje):
+        enviar(mensaje)
+        if bucle is not None:             # barato; desde el propio bucle no hace nada
+            try:
+                bucle.call_soon_threadsafe(lambda: None)
+            except RuntimeError:
+                pass                      # la ventana se está cerrando
+    conexion.send_message = enviar_y_despertar
+
+
 def main(page: ft.Page):
+    despertar_al_actualizar(page)
+
+    def en_hilo(funcion, *args):
+        """Trabajo en segundo plano en un hilo propio. page.run_thread usa un grupo fijo de
+        hilos: la lectura continua del gestor (que no acaba nunca) y las tareas largas lo
+        llenaban, y entonces nada más llegaba a ejecutarse y la ventana se quedaba
+        «Preparando...». Además, al ser hilos «daemon», no impiden cerrar el programa."""
+        contexto = contextvars.copy_context()
+        threading.Thread(target=contexto.run, args=(funcion, *args), daemon=True).start()
     page.title = "Cine Joyas"
     page.bgcolor = FONDO
     page.theme_mode = ft.ThemeMode.LIGHT
@@ -69,15 +117,53 @@ def main(page: ft.Page):
     try:
         page.window.width = 1150
         page.window.height = 900
+        page.window.icon = str(CARPETA / "icono.ico")
     except Exception:
         pass
 
-    estado = {"rec": None, "seccion": "Películas", "pila": [], "actual": None,
+    estado = {"rec": None, "seccion": "Recomendadas", "pila": [], "actual": None,
               "nota_activa": None, "escribiendo": False,
               "modo": "cargando",          # bienvenida, primera (descarga) o normal
-              "oyentes": []}               # quienes quieren ver las líneas del gestor
-    lista = ft.ListView(expand=True, spacing=12, padding=ft.Padding(20, 12, 20, 24))
+              "oyentes": [],               # quienes quieren ver las líneas del gestor
+              "posiciones": []}            # por dónde ibas en cada vista de la pila
+    def al_desplazar(e):
+        """Cerca del final de la lista, añade la siguiente tanda (scroll infinito)."""
+        if e.extent_before is not None:
+            estado["desplazamiento"] = e.extent_before
+        if getattr(e, "viewport_dimension", None):
+            estado["alto_vista"] = e.viewport_dimension
+        if not estado.get("mas") or e.extent_after is None or e.extent_after > 1500:
+            return
+        tanda, estado["mas"] = estado["mas"][:POR_TANDA], estado["mas"][POR_TANDA:]
+        lista.controls.extend(tarjeta(r, " · ".join(r["razones"])) for r in tanda)
+        lista.update()
+
+    lista = ft.ListView(expand=True, spacing=12, padding=ft.Padding(20, 12, 20, 24),
+                        on_scroll=al_desplazar, scroll_interval=150)
     subtitulo = ft.Text("", color=GRIS, size=13, italic=True)
+    # Aviso mientras las recomendaciones aún se están afinando (fase inicial)
+    afinando_texto = ft.Text("", size=13, color="#7a3f12")
+    afinando_barra = ft.ProgressBar(width=160, height=6, color=NARANJA, bgcolor="#f6d9c4",
+                                    border_radius=3, value=None)
+    afinando = ft.Container(
+        visible=False, bgcolor="#fdf0e6", padding=ft.Padding(20, 8, 20, 8),
+        border=ft.Border(bottom=ft.BorderSide(1, "#f3cfb4")),
+        content=ft.Row([ft.Icon(ft.Icons.AUTO_AWESOME, color=NARANJA, size=18),
+                        ft.Container(afinando_texto, expand=True), afinando_barra],
+                       spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+    # Aviso de versión nueva (actualizar.py)
+    version_texto = ft.Text("", size=13, color=TEXTO)
+    version_acciones = ft.Row(spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+    version_barra = ft.ProgressBar(width=160, height=6, color=AZUL, bgcolor=LINEA,
+                                   border_radius=3, visible=False)
+    aviso_version = ft.Container(
+        visible=False, bgcolor="#e8f0fb", padding=ft.Padding(20, 8, 20, 8),
+        border=ft.Border(bottom=ft.BorderSide(1, "#c9d9f0")),
+        content=ft.Row([ft.Icon(ft.Icons.SYSTEM_UPDATE_ALT, color=AZUL, size=18),
+                        ft.Container(version_texto, expand=True), version_barra,
+                        version_acciones],
+                       spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER))
 
     # ---------- navegación ----------
 
@@ -85,20 +171,58 @@ def main(page: ft.Page):
         estado["nota_activa"] = None
         if estado["actual"]:
             estado["pila"].append(estado["actual"])
+            estado["posiciones"].append(estado.get("desplazamiento", 0))
+        else:
+            # Desde una lista: se guarda tal cual (con lo ya cargado y por dónde ibas)
+            estado["lista_guardada"] = {
+                "seccion": estado["seccion"], "buscando": estado.get("buscando"),
+                "controles": list(lista.controls), "mas": estado.get("mas", []),
+                "subtitulo": subtitulo.value, "filtros": barra_filtros.visible,
+                "posicion": estado.get("desplazamiento", 0)}
         estado["actual"] = (funcion, args)
         funcion(*args)
+        pintar_atras()
 
     def volver(e=None):
         estado["nota_activa"] = None
         if estado["pila"]:
             estado["actual"] = estado["pila"].pop()
+            estado["ir_a_posicion"] = estado["posiciones"].pop() if estado["posiciones"] else 0
             funcion, args = estado["actual"]
             funcion(*args)
         elif estado["modo"] != "normal":
             estado["actual"] = None
             pantalla_inicial()
         else:
-            mostrar(estado["seccion"])
+            estado["actual"] = None
+            guardada = estado.pop("lista_guardada", None)
+            if guardada and guardada["seccion"] == estado["seccion"]:
+                # Vuelve a la lista exactamente donde estabas
+                estado["mas"] = guardada["mas"]
+                estado["buscando"] = guardada["buscando"]
+                lista.controls[:] = guardada["controles"]
+                subtitulo.value = guardada["subtitulo"]
+                barra_filtros.visible = guardada["filtros"]
+                pintar_botones()
+                page.update()
+                ir_a_posicion(guardada["posicion"])
+            else:
+                mostrar(estado["seccion"])
+        pintar_atras()
+
+    def ir_a_posicion(posicion):
+        try:
+            page.run_task(lista.scroll_to, offset=posicion or 0)
+        except Exception:
+            pass
+
+    def pintar_atras():
+        """La flecha de la barra superior: visible siempre que haya adónde volver."""
+        atras.visible = bool(estado["actual"])
+        try:
+            atras.update()
+        except Exception:
+            pass
 
     def boton_volver():
         texto = ("Volver" if estado["pila"] or estado["modo"] != "normal"
@@ -107,16 +231,14 @@ def main(page: ft.Page):
                              style=ft.ButtonStyle(color=AZUL), on_click=volver)
 
     def pintar_vista(controles):
+        estado["mas"] = []
         barra_filtros.visible = False          # los filtros son de las listas, no de las vistas
         lista.controls.clear()
         lista.controls.append(ft.Column(controles, spacing=12,
                                         horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
         subtitulo.value = ""
         page.update()
-        try:
-            page.run_task(lista.scroll_to, offset=0)
-        except Exception:
-            pass
+        ir_a_posicion(estado.pop("ir_a_posicion", 0))
 
     # ---------- piezas ----------
 
@@ -130,6 +252,12 @@ def main(page: ft.Page):
         if borde:
             return ft.Container(content=imagen, border=ft.Border.all(3, borde))
         return imagen
+
+    def nota_con_fecha(nota, fecha):
+        """Tu nota; al pasar el ratón, el día en que la votaste."""
+        texto = fecha_larga(fecha)
+        return ft.Container(caja_nota(nota_corta(nota), "tu nota", CAJA_TUYA),
+                            tooltip=f"La votaste el {texto}" if texto else None)
 
     def caja_nota(valor, pie=None, color=CAJA_MEDIA, grande=False):
         """Recuadro con la nota, al estilo de las fichas clásicas."""
@@ -199,21 +327,58 @@ def main(page: ft.Page):
         fila = ft.Row(spacing=12)
 
         def texto_marca(marca):
-            return "Marcada como vista" if marca == "vista" else "Marcada como «no me interesa»"
+            return {"vista": "Vista, sin nota",
+                    "interesa": "En tu lista «Me interesan»"}.get(
+                marca, "Marcada como «no me interesa»")
 
-        if marca_actual:
-            fila.controls.append(ft.Text(texto_marca(marca_actual), color=GRIS, italic=True,
-                                         size=12))
-            return fila
+        def pintar(marca):
+            ver.controls = []
+            if marca:
+                fila.controls = [ft.Text(texto_marca(marca), color=VERDE if marca == "interesa"
+                                         else GRIS, italic=marca != "interesa", size=12,
+                                         weight=ft.FontWeight.BOLD if marca == "interesa"
+                                         else None),
+                                 enlace("Quitar", lambda e: marcar(None))]
+            else:
+                fila.controls = [boton_me_interesa(lambda: marcar("interesa")),
+                                 enlace("No me interesa", lambda e: marcar("descartar"))]
+                ver.controls = [ft.Container(
+                    enlace("La vi, pero no la recuerdo", lambda e: marcar("vista")),
+                    tooltip="La quita de tus recomendaciones sin ponerle nota")]
 
         def marcar(marca):
-            estado["rec"].marcar(pid, marca)
-            fila.controls = [ft.Text(texto_marca(marca), color=GRIS, italic=True, size=12)]
+            if marca:
+                estado["rec"].marcar(pid, marca)
+            else:
+                estado["rec"].quitar_marca(pid)
+            pintar(marca)
+            pintar_botones()
             page.update()
 
-        fila.controls = [enlace("Ya la he visto", lambda e: marcar("vista")),
-                         enlace("No me interesa", lambda e: marcar("descartar"))]
-        return fila
+        fila.wrap = True
+        ver = ft.Row()
+        pintar(marca_actual)
+        return ft.Column([fila, ver], spacing=6)
+
+    def casilla_voto(n, al_pulsar, elegida=False, lado=30):
+        """Una casilla del 1 al 10: un clic vota."""
+        return ft.Container(
+            width=lado, height=lado, border_radius=4, ink=True,
+            bgcolor=CAJA_TUYA if elegida else None,
+            border=ft.Border.all(1, CAJA_TUYA), alignment=ft.Alignment(0, 0),
+            tooltip=f"Votar un {n}", on_click=lambda e: al_pulsar(n),
+            content=ft.Text(str(n), size=13, weight=ft.FontWeight.BOLD,
+                            color="#ffffff" if elegida else CAJA_TUYA))
+
+    def boton_me_interesa(al_pulsar):
+        """Añade la película a tu lista «Me interesan»."""
+        return ft.Container(
+            content=ft.Row([ft.Icon(ft.Icons.BOOKMARK_ADD_OUTLINED, color=VERDE, size=16),
+                            ft.Text("Me interesa", color=VERDE, size=13,
+                                    weight=ft.FontWeight.BOLD)], spacing=4, tight=True),
+            border=ft.Border.all(1, VERDE), border_radius=4, padding=ft.Padding(8, 3, 10, 3),
+            ink=True, on_click=lambda e: al_pulsar(),
+            tooltip="Añadir a tu lista de películas que quieres ver pronto")
 
     # ---------- tarjetas y filas ----------
 
@@ -242,14 +407,59 @@ def main(page: ft.Page):
         caja = ft.Container(bgcolor=PANEL, border=ft.Border.all(1, LINEA), padding=12,
                             ink=True, on_click=lambda e: ir(abrir_ficha, r["id"]))
 
-        if con_marcas:
-            def marcar(marca):
-                estado["rec"].marcar(r["id"], marca)
+        def fuera():
+            if caja in lista.controls:
                 lista.controls.remove(caja)
-                page.update()
-            columna.append(ft.Row([enlace("Ya la he visto", lambda e: marcar("vista")),
-                                   enlace("No me interesa", lambda e: marcar("descartar"))],
-                                  spacing=14))
+            pintar_botones()
+            page.update()
+
+        def votar_aqui(n):
+            estado["rec"].votar(r["id"], n)
+            avisar_barra(f"Votada «{r['titulo']}» con un {n}.")
+            fuera()
+            enviar_votos_a_fa()
+
+        def marcar(marca):
+            if marca:
+                estado["rec"].marcar(r["id"], marca)
+            else:
+                estado["rec"].quitar_marca(r["id"])
+            if marca == "interesa":
+                avisar_barra(f"«{r['titulo']}» añadida a «Me interesan».")
+            fuera()
+
+        def la_he_visto(e):
+            # Despliega las casillas para votarla aquí mismo, sin abrir la ficha
+            acciones.controls = [
+                ft.Text("¿Qué nota le das?", size=13, color=ETIQUETA,
+                        weight=ft.FontWeight.BOLD),
+                *[casilla_voto(n, votar_aqui) for n in range(1, 11)],
+                enlace("No la recuerdo", lambda e: marcar("vista")),
+                enlace("Cancelar", lambda e: pintar_acciones()),
+            ]
+            acciones.update()
+
+        acciones = ft.Row(spacing=12, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+        def pintar_acciones():
+            if con_marcas == "interesa" and r["id"] < 0:     # solo la conocemos por TMDb
+                acciones.controls = [ft.Text("Datos de TMDb", size=12, color=GRIS, italic=True),
+                                     enlace("Quitar de la lista", lambda e: marcar(None))]
+            elif con_marcas == "interesa":       # en la lista «Me interesan»
+                acciones.controls = [enlace("La he visto", la_he_visto),
+                                     enlace("Quitar de la lista", lambda e: marcar(None))]
+            else:
+                acciones.controls = [boton_me_interesa(lambda: marcar("interesa")),
+                                     enlace("La he visto", la_he_visto),
+                                     enlace("No me interesa", lambda e: marcar("descartar"))]
+            try:
+                acciones.update()
+            except Exception:
+                pass
+
+        if con_marcas:
+            pintar_acciones()
+            columna.append(acciones)
 
         derecha = []
         if r.get("nota_fa"):
@@ -274,7 +484,7 @@ def main(page: ft.Page):
         detalle = " · ".join(str(x) for x in (r.get("anio"), r.get("pais"), r.get("directores"))
                              if x)
         if derecha is None and r.get("tu_nota") is not None:
-            derecha = caja_nota(nota_corta(r["tu_nota"]), "tu nota", CAJA_TUYA)
+            derecha = nota_con_fecha(r["tu_nota"], r.get("tu_fecha"))
         elif isinstance(derecha, str):
             derecha = ft.Text(derecha, color=TEXTO, size=13, weight=ft.FontWeight.BOLD)
         return ft.Container(
@@ -293,16 +503,27 @@ def main(page: ft.Page):
         """Fila horizontal de pósters pulsables (sagas, relaciones, parecidas)."""
         piezas = []
         for p in peliculas:
+            # Con ficha, la abre; si no (un estreno o una película que aún no conocemos),
+            # abre la ficha hecha con TMDb. Nunca se sale de la aplicación.
+            con_ficha = bool(p.get("id")) and (not p.get("tmdb_id") or p.get("con_ficha")
+                                               or p["id"] in estado["rec"].fichas)
+            if con_ficha:
+                al_pulsar = lambda e, s=p["id"]: ir(abrir_ficha, s)
+            elif p.get("tmdb_id"):
+                al_pulsar = lambda e, t=p["tmdb_id"]: ir(abrir_ficha_tmdb, t)
+            else:
+                al_pulsar = None
             piezas.append(ft.Container(
-                width=110, ink=bool(p.get("id")),
-                on_click=(lambda e, s=p["id"]: ir(abrir_ficha, s)) if p.get("id") else None,
+                width=110, ink=bool(al_pulsar), tooltip=p.get("ayuda"),
+                on_click=al_pulsar,
                 content=ft.Column([
                     poster(p.get("poster"), 110, 165, CAJA_TUYA if p.get("actual") else None),
                     ft.Text(p["titulo"], size=12, color=AZUL, weight=ft.FontWeight.BOLD,
                             max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
                     ft.Text(p.get("pie", ""), size=11, color=GRIS),
                 ], spacing=3)))
-        return ft.Row(piezas, spacing=12, scroll=ft.ScrollMode.AUTO)
+        return ft.Row(piezas, spacing=12, scroll=ft.ScrollMode.AUTO,
+                      vertical_alignment=ft.CrossAxisAlignment.START)
 
     def pie_de(p, primero=None):
         partes = [x for x in (primero, str(p["anio"]) if p.get("anio") else None) if x]
@@ -328,62 +549,82 @@ def main(page: ft.Page):
             v = estado["rec"].estado_voto(pid)
             estado["nota_activa"] = None
             controles = []
-            if v["nota"] is not None and not editando:
+
+            def guardar(n):
+                estado["rec"].votar(pid, n)
+                # Al acabar, se vuelve a pintar: antes se quedaba «aún no está puesto en
+                # FilmAffinity» aunque ya lo estuviera
+                enviar_votos_a_fa(al_terminar=lambda texto, bien: pintar())
+                pintar()
+
+            def casilla(n):
+                # Del 1 al 10 y sin decimales, como en FilmAffinity; un clic vota
+                elegida = editando and v["nota"] is not None and round(v["nota"]) == n
+                return ft.Container(
+                    width=34, height=34, border_radius=4, ink=True,
+                    bgcolor=CAJA_TUYA if elegida else None,
+                    border=ft.Border.all(1, CAJA_TUYA), alignment=ft.Alignment(0, 0),
+                    tooltip=f"Votar un {n}", on_click=lambda e: guardar(n),
+                    content=ft.Text(str(n), size=14, weight=ft.FontWeight.BOLD,
+                                    color="#ffffff" if elegida else CAJA_TUYA))
+
+            def casillas():
+                return [ft.Row([casilla(n) for n in range(1, 6)], spacing=6),
+                        ft.Row([casilla(n) for n in range(6, 11)], spacing=6)]
+
+            if v["nota"] is None and not editando:
+                controles += [ft.Text("¿La has visto? Vótala", size=13, color=ETIQUETA,
+                                      weight=ft.FontWeight.BOLD)]
+                controles += casillas()
+                controles.append(botones_marca(pid, f["marca"]))
+            elif not editando:
                 pie = "tu nota"
                 if v["local"] and v["en_fa"] is not None and v["en_fa"] != v["nota"]:
                     pie += f" (en FA: {v['en_fa']})"
-                elif f["tu_fecha"] and not v["local"]:
-                    pie += f" ({f['tu_fecha'][:4]})"
-                controles.append(caja_nota(nota_corta(v["nota"]), pie, CAJA_TUYA, grande=True))
+                cuando = fecha_larga(estado["rec"].votos.get(pid, (None, None))[1])
+                controles.append(ft.Container(
+                    caja_nota(nota_corta(v["nota"]), pie, CAJA_TUYA, grande=True),
+                    tooltip=f"La votaste el {cuando}" if cuando else None))
+                if cuando:
+                    controles.append(ft.Text(f"Votada el {cuando}", size=12, color=GRIS))
                 if v["pendiente_fa"]:
-                    controles.append(ft.Text(f"Falta votarla en FilmAffinity: un {v['para_fa']}",
-                                             size=12, color=CAJA_TUYA,
-                                             weight=ft.FontWeight.BOLD))
-                    controles.append(enlace("Votar en FilmAffinity", url=f["url"]))
+                    # Votada aquí, pero FilmAffinity aún no lo tiene
+                    aviso_fa = ft.Text(
+                        f"Enviando tu {v['para_fa']} a FilmAffinity..."
+                        if estado.get("enviando_votos") else
+                        f"Tu {v['para_fa']} aún no está puesto en FilmAffinity.", size=12,
+                        color=CAJA_TUYA, weight=ft.FontWeight.BOLD,
+                        tooltip="Cine Joyas pasa tus votos a FilmAffinity solo, unos segundos "
+                                "después de votar. Si no ha podido, lo verás aquí.")
+                    rueda = ft.ProgressRing(width=14, height=14, stroke_width=2, visible=False)
+
+                    def al_terminar(texto, bien):
+                        rueda.visible = False
+                        if bien:
+                            pintar()
+                            return
+                        aviso_fa.value = texto
+                        boton_fa.visible = True
+                        refrescar()
+
+                    def enviar_ya(e):
+                        boton_fa.visible = False
+                        rueda.visible = True
+                        aviso_fa.value = ("Enviando a FilmAffinity... Si te pide iniciar sesión, se abrirá "
+                                          "su ventanita: entra y seguirá solo.")
+                        refrescar()
+                        enviar_votos_a_fa(0, al_terminar)
+                    boton_fa = enlace("Reintentar ahora", enviar_ya)
+                    controles += [aviso_fa, ft.Row([rueda, boton_fa], spacing=8)]
                 acciones = [enlace("Cambiar mi nota", lambda e: pintar(True))]
                 if v["local"]:
                     acciones.append(enlace("Borrar", lambda e: borrar()))
                 controles.append(ft.Row(acciones, spacing=14))
             else:
-                inicial = v["nota"] if v["nota"] is not None else 7
-                cifra = ft.Text(nota_corta(inicial), size=30, weight=ft.FontWeight.BOLD,
-                                color=CAJA_TUYA)
-
-                def mover(e):
-                    cifra.value = nota_corta(round(e.control.value * 2) / 2)
-                    cifra.update()
-
-                def con_teclado(paso):
-                    # Flechas izquierda/derecha: medio punto menos o más
-                    nuevo = min(10, max(1, round(deslizador.value * 2) / 2 + paso))
-                    deslizador.value = nuevo
-                    cifra.value = nota_corta(nuevo)
-                    deslizador.update()
-                    cifra.update()
-
-                deslizador = ft.Slider(min=1, max=10, divisions=18, value=inicial, width=220,
-                                       active_color=CAJA_TUYA, on_change=mover)
-
-                def guardar(e=None):
-                    estado["rec"].votar(pid, round(deslizador.value * 2) / 2)
-                    pintar()
-
-                estado["nota_activa"] = {"mover": con_teclado, "guardar": guardar}
-
-                botones_fila = [ft.Button("Guardar nota", on_click=guardar,
-                                          style=ft.ButtonStyle(bgcolor=CAJA_TUYA,
-                                                               color="#ffffff"))]
-                if editando:
-                    botones_fila.append(enlace("Cancelar", lambda e: pintar()))
-                controles += [ft.Text("Tu nota", size=13, color=ETIQUETA,
-                                      weight=ft.FontWeight.BOLD),
-                              cifra, deslizador,
-                              ft.Text("Teclado: flechas izquierda/derecha (con Mayús, de 1 en 1) e Intro para guardar",
-                                      size=11, color=GRIS, italic=True),
-                              ft.Row(botones_fila, spacing=14,
-                                     vertical_alignment=ft.CrossAxisAlignment.CENTER)]
-                if v["nota"] is None:
-                    controles.append(botones_marca(pid, f["marca"]))
+                controles += [ft.Text("Tu nueva nota", size=13, color=ETIQUETA,
+                                      weight=ft.FontWeight.BOLD)]
+                controles += casillas()
+                controles.append(enlace("Cancelar", lambda e: pintar()))
             caja.controls = controles
             refrescar()
 
@@ -397,11 +638,15 @@ def main(page: ft.Page):
     # ---------- ficha de una película ----------
 
     def abrir_ficha(pid):
+        if pid < 0:              # marcada desde una ficha de TMDb
+            estado["actual"] = (abrir_ficha_tmdb, (-pid,))
+            abrir_ficha_tmdb(-pid)
+            return
         rec = estado["rec"]
         f = rec.ficha(pid)
 
-        # Columna izquierda: póster, notas y enlaces
-        izquierda = [poster(f["poster"], 220, 330)]
+        # Columna izquierda: póster (al pasar el ratón, la galería), notas y enlaces
+        izquierda = [poster_con_galeria(pid, f["poster"])]
         notas = []
         if f["nota_fa"]:
             notas.append(caja_nota(f["nota_fa"],
@@ -417,7 +662,6 @@ def main(page: ft.Page):
             izquierda.append(ft.Text(f"TMDb: {nota_es(f['nota_tmdb'])}", size=12, color=GRIS))
         if f.get("jellyfin"):
             izquierda.append(boton_jellyfin(f["jellyfin"]))
-        izquierda.append(enlace("Abrir en FilmAffinity", url=f["url"]))
 
         # Columna derecha: ficha técnica
         def enlaces_etiquetas():
@@ -453,7 +697,12 @@ def main(page: ft.Page):
             lista = f["personas"].get(rol)
             if lista:
                 return enlaces_lista(lista, lambda x: ir(abrir_persona, x), maximo)
-            return texto_fa
+            if not texto_fa:
+                return None
+            # Solo con el texto de FilmAffinity: cada nombre busca sus películas
+            nombres = [{"id": n.strip(), "nombre": n.strip()}
+                       for n in str(texto_fa).split(",") if n.strip()]
+            return enlaces_lista(nombres, buscar_nombre, maximo)
 
         duracion = f"{f['duracion']} min." if f["duracion"] else None
         campos = [c for c in (
@@ -502,12 +751,474 @@ def main(page: ft.Page):
             bloques.append(panel(ft.Text(" · ".join(f["palabras"]), color=GRIS, size=13),
                                  "Palabras clave"))
 
-        if f["parecidas"]:
+        relacionadas = rec.relacionadas(pid)
+        if relacionadas:
+            for r in relacionadas:
+                r["ayuda"] = " · ".join(r["razones"]) or None
+            bloques.append(panel(ft.Column([
+                ft.Text("Pasa el ratón por encima para ver qué las une y por qué te las "
+                        "propongo.", size=12, color=GRIS),
+                tira(relacionadas)], spacing=8),
+                "Relacionadas que probablemente te gusten"))
+        elif f["parecidas"]:
             bloques.append(panel(tira([{**p, "pie": "vista" if p["vista"] else ""}
                                        for p in f["parecidas"]]),
                                  "Si te gusta, prueba también"))
 
         pintar_vista(bloques)
+        completar_al_momento(pid)
+
+    def interesa_tmdb(pid):
+        """«Me interesa» para una película que solo conocemos por TMDb (id en negativo)."""
+        caja = ft.Row(spacing=12, wrap=True)
+
+        def pintar():
+            marcada = estado["rec"].marca(pid) == "interesa"
+            if marcada:
+                caja.controls = [ft.Text("En tu lista «Me interesan»", color=VERDE, size=12,
+                                         weight=ft.FontWeight.BOLD),
+                                 enlace("Quitar", lambda e: cambiar(False))]
+            else:
+                caja.controls = [boton_me_interesa(lambda: cambiar(True))]
+
+        def cambiar(si):
+            if si:
+                estado["rec"].marcar(pid, "interesa")
+            else:
+                estado["rec"].quitar_marca(pid)
+            pintar()
+            pintar_botones()
+            page.update()
+        pintar()
+        return caja
+
+    def abrir_ficha_tmdb(tmdb_id):
+        """Ficha de una película que aún no está en tu base de datos, con los datos de TMDb.
+        Si ya la tenemos emparejada con FilmAffinity, abre su ficha de siempre."""
+        rec = estado["rec"]
+        cache = estado.setdefault("fichas_tmdb", {})
+        d = cache.get(tmdb_id)
+        if d is None:
+            pintar_vista([ft.Row([boton_volver()]), cargando_texto("Buscando la película en TMDb...")])
+
+            def tarea():
+                fa = al_momento.fa_de_tmdb(tmdb_id)
+                datos = al_momento.ficha_tmdb(tmdb_id)
+                cache[tmdb_id] = datos or {}
+                if fa and fa in rec.fichas:
+                    cache[tmdb_id]["fa_id"] = fa
+                if estado["actual"] == (abrir_ficha_tmdb, (tmdb_id,)):
+                    abrir_ficha_tmdb(tmdb_id)
+            en_hilo(tarea)
+            return
+        if d.get("fa_id"):
+            estado["actual"] = (abrir_ficha, (d["fa_id"],))
+            abrir_ficha(d["fa_id"])
+            return
+        if not d:
+            pintar_vista([ft.Row([boton_volver()]), ft.Text(
+                "No he podido traer esta película de TMDb. Comprueba la conexión y vuelve a "
+                "intentarlo.", color=GRIS, size=14)])
+            return
+
+        def gente(lista, maximo=None):
+            piezas = []
+            for i, x in enumerate((lista or [])[:maximo]):
+                if i:
+                    piezas.append(ft.Text(",", color=GRIS, size=13))
+                piezas.append(enlace(x["nombre"], lambda e, i=x["id"]: ir(abrir_persona, i)))
+            return ft.Row(piezas, wrap=True, spacing=4, run_spacing=4) if piezas else None
+
+        equipo = d.get("equipo") or {}
+        izquierda = [poster_con_galeria(-tmdb_id, f"{POSTER_GRANDE}{d['poster']}"
+                                        if d.get("poster") else None)]
+        if d.get("nota") and d.get("votos"):
+            izquierda.append(caja_nota(float(d["nota"]), f"TMDb · {miles(d['votos'])} votos",
+                                       grande=True))
+        izquierda.append(interesa_tmdb(-tmdb_id))
+        izquierda.append(ft.Text("Aún no está en tu base de datos: estos son los datos de TMDb.",
+                                 size=12, color=GRIS))
+        campos = [c for c in (
+            campo("Título original", d.get("original") if d.get("original") != d.get("titulo")
+                  else None),
+            campo("Año", d.get("anio")),
+            campo("Duración", f"{d['duracion']} min." if d.get("duracion") else None),
+            campo("País", ", ".join(d.get("paises") or []) or None),
+            campo("Dirección", gente(equipo.get("Dirección"))),
+            campo("Guion", gente(equipo.get("Guion"), 4)),
+            campo("Obra original", gente(equipo.get("Obra original"), 3)),
+            campo("Música", gente(equipo.get("Música"), 3)),
+            campo("Fotografía", gente(equipo.get("Fotografía"), 3)),
+            campo("Reparto", gente(d.get("reparto"))),
+            campo("Género", ", ".join(d.get("generos") or []) or None),
+            campo("Sinopsis", d.get("sinopsis") or None),
+        ) if c]
+        titulo = d.get("titulo") or ""
+        bloques = [ft.Row([boton_volver()]), panel(ft.Column([
+            ft.Text(titulo, size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
+            ft.Row([ft.Column(izquierda, spacing=10, width=230),
+                    ft.Column(campos, spacing=10, expand=True)],
+                   vertical_alignment=ft.CrossAxisAlignment.START, spacing=20),
+        ], spacing=14))]
+        if d.get("plataformas"):
+            bloques.append(panel(campo("En plataforma", ", ".join(d["plataformas"])),
+                                 "Dónde verla"))
+        if d.get("recomendadas"):
+            bloques.append(panel(tira([
+                {**p, "id": None, "pie": str(p["anio"] or ""),
+                 "poster": f"{POSTER_GRANDE}{p['poster']}" if p.get("poster") else None}
+                for p in d["recomendadas"]]), "Si te gusta, prueba también"))
+        pintar_vista(bloques)
+
+    def poster_con_galeria(pid, url):
+        """El póster de la ficha: al pasar el ratón invita a abrir la galería de imágenes."""
+        aviso = ft.Container(
+            width=220, height=330, bgcolor="#99000000", visible=False,
+            alignment=ft.Alignment(0, 0),
+            content=ft.Column([
+                ft.Icon(ft.Icons.PHOTO_LIBRARY_OUTLINED, color="#ffffff", size=40),
+                ft.Text("Ver galería", color="#ffffff", size=16, weight=ft.FontWeight.BOLD),
+                ft.Text("fotogramas y carteles", color="#e6e6e6", size=12),
+            ], spacing=6, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                alignment=ft.MainAxisAlignment.CENTER))
+
+        def al_pasar(e):
+            aviso.visible = e.data in (True, "true")
+            aviso.update()
+        return ft.Container(
+            content=ft.Stack([poster(url, 220, 330), aviso], width=220, height=330),
+            on_hover=al_pasar, on_click=lambda e: ir(abrir_galeria, pid), ink=False,
+            tooltip=None)
+
+    # ---------- galería de imágenes ----------
+
+    IMAGEN_GRANDE = "https://image.tmdb.org/t/p/w1280"
+    IMAGEN_ORIGINAL = "https://image.tmdb.org/t/p/original"
+    IMAGEN_MINI = "https://image.tmdb.org/t/p/w300"
+
+    def abrir_galeria(pid, tipo="fotogramas"):
+        rec = estado["rec"]
+        if pid < 0:
+            t = estado.setdefault("fichas_tmdb", {}).get(-pid) or {}
+            breve = {"titulo": t.get("titulo") or "", "anio": t.get("anio")}
+        else:
+            breve = rec._fila(pid)
+        titulo = breve["titulo"]
+        if breve.get("anio") and str(breve["anio"]) not in titulo:
+            titulo += f" ({breve['anio']})"
+        cabecera = [ft.Row([boton_volver()]),
+                    ft.Text(titulo, size=26, weight=ft.FontWeight.BOLD, color=TEXTO)]
+        datos = al_momento_cacheado(pid)
+        if datos is None:
+            pintar_vista(cabecera + [cargando_texto("Buscando sus mejores imágenes...")])
+
+            def tarea():
+                d = (al_momento.imagenes(pid, tmdb_id=-pid) if pid < 0
+                     else al_momento.imagenes(pid))
+                estado.setdefault("galerias", {})[pid] = d or {"fotogramas": [], "carteles": []}
+                if estado["actual"] and estado["actual"][0] == abrir_galeria \
+                        and estado["actual"][1][0] == pid:
+                    abrir_galeria(pid, tipo)
+            en_hilo(tarea)
+            return
+        imagenes = datos.get(tipo) or []
+        otro = "carteles" if tipo == "fotogramas" else "fotogramas"
+        if not imagenes and datos.get(otro):
+            tipo, otro, imagenes = otro, tipo, datos[otro]
+        if not imagenes:
+            pintar_vista(cabecera + [ft.Text(
+                "TMDb no tiene imágenes de esta película (o aún no sé cuál es en TMDb).",
+                color=GRIS, size=14)])
+            return
+
+        actual = {"i": 0}
+        vertical = tipo == "carteles"
+        alto = 470
+        grande = ft.Image(src=IMAGEN_GRANDE + imagenes[0]["ruta"], height=alto,
+                          fit=ft.BoxFit.CONTAIN, gapless_playback=True)
+        contador = ft.Text("", size=13, color=GRIS)
+        completa = enlace("Ver a tamaño completo", url=IMAGEN_ORIGINAL + imagenes[0]["ruta"])
+        miniaturas = ft.Row(spacing=8, scroll=ft.ScrollMode.AUTO)
+
+        def mini(i, img):
+            ancho = 60 if vertical else 160
+            return ft.Container(
+                content=ft.Image(src=IMAGEN_MINI + img["ruta"], width=ancho, height=90,
+                                 fit=ft.BoxFit.COVER),
+                border=ft.Border.all(3, CAJA_TUYA if i == actual["i"] else "#00000000"),
+                border_radius=3, on_click=lambda e: ir_a(i), ink=True)
+
+        def ir_a(i):
+            actual["i"] = i % len(imagenes)
+            img = imagenes[actual["i"]]
+            grande.src = IMAGEN_GRANDE + img["ruta"]
+            completa.url = IMAGEN_ORIGINAL + img["ruta"]
+            contador.value = f"{actual['i'] + 1} de {len(imagenes)}"
+            miniaturas.controls = [mini(j, x) for j, x in enumerate(imagenes)]
+            page.update()
+            # que la miniatura elegida quede a la vista
+            ancho = (60 if vertical else 160) + 8 + 6
+            try:
+                page.run_task(miniaturas.scroll_to,
+                              offset=max(0, actual["i"] * ancho - 3 * ancho), duration=200)
+            except Exception:
+                pass
+
+        estado["galeria"] = {"mover": lambda paso: ir_a(actual["i"] + paso)}
+
+        def flecha(icono, paso):
+            return ft.IconButton(icono, icon_size=36, icon_color="#ffffff",
+                                 style=ft.ButtonStyle(bgcolor="#66000000"),
+                                 on_click=lambda e: ir_a(actual["i"] + paso))
+
+        arrastre = {"x": 0.0}
+
+        def al_arrastrar(e):
+            arrastre["x"] += e.primary_delta or 0
+
+        def al_soltar(e):
+            # Arrastrar (o deslizar) hacia la izquierda pasa a la siguiente, como en un móvil
+            x, v = arrastre["x"], e.primary_velocity or 0
+            arrastre["x"] = 0.0
+            if x < -60 or v < -400:
+                ir_a(actual["i"] + 1)
+            elif x > 60 or v > 400:
+                ir_a(actual["i"] - 1)
+
+        deslizable = ft.GestureDetector(
+            content=ft.Container(grande, alignment=ft.Alignment(0, 0)),
+            on_horizontal_drag_update=al_arrastrar, on_horizontal_drag_end=al_soltar,
+            mouse_cursor=ft.MouseCursor.GRAB, expand=True)
+
+        visor = ft.Container(
+            bgcolor="#111111", border_radius=6, padding=10, height=alto + 20,
+            content=ft.Row([flecha(ft.Icons.CHEVRON_LEFT, -1),
+                            deslizable,
+                            flecha(ft.Icons.CHEVRON_RIGHT, 1)],
+                           vertical_alignment=ft.CrossAxisAlignment.CENTER))
+        pestanas_galeria = []
+        for clave, nombre in (("fotogramas", "Fotogramas"), ("carteles", "Carteles")):
+            n = len(datos.get(clave) or [])
+            if not n:
+                continue
+            if clave == tipo:
+                pestanas_galeria.append(ft.Text(f"{nombre} ({n})", size=14, color=TEXTO,
+                                                weight=ft.FontWeight.BOLD))
+            else:
+                pestanas_galeria.append(enlace(
+                    f"{nombre} ({n})", lambda e, c=clave: abrir_galeria_tipo(pid, c)))
+        pintar_vista(cabecera + [
+            ft.Row(pestanas_galeria + [ft.Container(expand=True), contador, completa],
+                   spacing=18, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            visor,
+            miniaturas,
+            ft.Text("Pasa las imágenes arrastrándolas con el ratón o con las flechas izquierda/derecha. "
+                    "Esc para volver a la ficha. "
+                    "Imágenes de TMDb.", size=11, color=GRIS, italic=True),
+        ])
+        ir_a(0)
+
+    def abrir_galeria_tipo(pid, tipo):
+        # Cambiar de fotogramas a carteles no es una página nueva: Volver sigue yendo a la ficha
+        estado["actual"] = (abrir_galeria, (pid, tipo))
+        abrir_galeria(pid, tipo)
+
+    def al_momento_cacheado(pid):
+        return estado.setdefault("galerias", {}).get(pid)
+
+    def boton_enviar_ahora():
+        """Botón de «Por votar en FA»: enseña que está enviando y cómo ha ido, y al acabar
+        rehace la lista (las que ya están puestas desaparecen)."""
+        rueda = ft.ProgressRing(width=16, height=16, stroke_width=2, color=CAJA_MEDIA,
+                                visible=False)
+        aviso = ft.Text("", size=12, color=GRIS, width=210, visible=False)
+        boton = ft.Button("Enviar ahora",
+                          style=ft.ButtonStyle(bgcolor=CAJA_MEDIA, color="#ffffff"))
+
+        def al_terminar(texto, bien):
+            rueda.visible = False
+            boton.disabled = False
+            aviso.value = texto or "Hecho."
+            aviso.color = VERDE if bien else NARANJA
+            try:
+                caja.update()
+            except Exception:
+                pass
+            if estado["seccion"] == "Por votar en FA" and not estado["actual"]:
+                time.sleep(1.5)
+                recargar()
+
+        def pulsar(e):
+            boton.disabled = True
+            rueda.visible = True
+            aviso.visible = True
+            aviso.color = GRIS
+            aviso.value = ("Enviando a FilmAffinity... Si te pide iniciar sesión, "
+                           "se abrirá su ventanita.")
+            caja.update()
+            enviar_votos_a_fa(0, al_terminar)
+
+        boton.on_click = pulsar
+        caja = ft.Column([ft.Row([rueda, boton], spacing=8,
+                                 vertical_alignment=ft.CrossAxisAlignment.CENTER), aviso],
+                         spacing=4, horizontal_alignment=ft.CrossAxisAlignment.END)
+        return caja
+
+    def enviar_votos_a_fa(espera=4, al_terminar=None):
+        """Pasa a FilmAffinity los votos pendientes (votar_fa.py), unos segundos después del
+        último voto para juntar los que pongas seguidos. al_terminar(texto, bien), si se da,
+        recibe el resultado (para enseñarlo en la ficha)."""
+        def contar(texto, bien=False):
+            avisar_barra(texto)
+            if al_terminar:
+                try:
+                    al_terminar(texto, bien)
+                except Exception:
+                    pass
+        if config.leer("votar_en_fa", "si") == "no":
+            contar("Está desactivado en Ajustes («Poner también en FilmAffinity los votos...»).")
+            return
+        estado["voto_pendiente"] = time.time()
+        if estado.get("enviando_votos"):
+            estado.setdefault("al_terminar_votos", []).append(contar)
+            return
+        estado["enviando_votos"] = True
+        estado["al_terminar_votos"] = [contar]
+
+        def avisar_a_todos(texto, bien):
+            for funcion in estado.pop("al_terminar_votos", []):
+                funcion(texto, bien)
+
+        def tarea():
+            try:
+                while time.time() - estado["voto_pendiente"] < espera:
+                    time.sleep(0.5)
+                while True:
+                    rec = estado["rec"]
+                    pendientes = rec.votos_pendientes_fa() if rec else []
+                    if not pendientes:
+                        avisar_a_todos("No queda ningún voto por pasar a FilmAffinity.", True)
+                        return
+                    avisar_barra(f"Votando en FilmAffinity: {pendientes[0]['titulo']}"
+                                 + (f" y {len(pendientes) - 1} más" if len(pendientes) > 1
+                                    else "") + "...")
+                    resultado = pedir_votos_fa(
+                        [{"id": p["id"], "nota": p["para_fa"]} for p in pendientes])
+                    sin_respuesta = "sin respuesta"
+                    if not resultado:
+                        # votar_fa no llegó a contestar: su último mensaje dice por qué
+                        try:
+                            lineas = [x.strip() for x in (CARPETA / "datos" / "votar_fa.log")
+                                      .read_text(encoding="utf-8", errors="replace")
+                                      .splitlines() if x.strip()]
+                            if lineas:
+                                sin_respuesta = lineas[-1][:140]
+                        except OSError:
+                            pass
+                    hechos, fallos = 0, []
+                    for p in pendientes:
+                        r = resultado.get(str(p["id"]))
+                        if r == "ok":
+                            estado["rec"].voto_en_fa(p["id"], p["para_fa"])
+                            hechos += 1
+                        else:
+                            fallos.append(f"{p['titulo']}: {r or sin_respuesta}")
+                    if fallos:
+                        texto = (f"No he podido ponerlo en FilmAffinity ({fallos[0].split(': ', 1)[-1]})."
+                                 if len(pendientes) == 1 else
+                                 f"FilmAffinity: {hechos} votos puestos; no he podido con "
+                                 f"{len(fallos)} ({fallos[0]}). Siguen en «Por votar en FA».")
+                        avisar_barra(texto)
+                        avisar_a_todos(texto, False)
+                    else:
+                        texto = (f"Votado en FilmAffinity a las {datetime.now():%H:%M}"
+                                 + (f" ({hechos} votos)." if hechos > 1 else "."))
+                        avisar_barra(texto)
+                        avisar_a_todos(texto, True)
+                    pintar_botones()
+                    botones.update()
+                    # Si mientras tanto has votado otra, otra vuelta; si no, fin
+                    if fallos or estado["voto_pendiente"] < time.time() - 60:
+                        return
+            except Exception as error:          # que nunca se quede «enviando» para siempre
+                avisar_a_todos(f"No he podido ponerlo en FilmAffinity ({error}).", False)
+            finally:
+                estado["enviando_votos"] = False
+                if estado.get("al_terminar_votos"):    # quien llegó a última hora
+                    avisar_a_todos("", True)
+        en_hilo(tarea)
+
+    turno_ayudante = threading.Lock()     # un encargo cada vez (votos o conectar)
+
+    def pedir_votos_fa(votos):
+        """Pasa los votos al ayudante de FilmAffinity (votar_fa.py) y espera su respuesta."""
+        r = pedir_al_ayudante({"votos": votos}, 900)
+        return (r or {}).get("votos") or {}
+
+    def pedir_al_ayudante(pedido, espera):
+        """Encarga algo al ayudante de FilmAffinity (votar_fa.py) y espera su respuesta.
+        El ayudante se queda abierto, oculto, mientras lo esté la ventana: así la sesión
+        de FilmAffinity (la de conectar y la de votar, que es la misma) se conserva y no
+        hay que iniciarla en cada voto. Devuelve su respuesta, o None."""
+        with turno_ayudante:
+            entrada = CARPETA / "datos" / "votos_para_fa.json"
+            salida = CARPETA / "datos" / "votos_en_fa.json"
+            turno = time.time_ns()
+            entrada.parent.mkdir(parents=True, exist_ok=True)   # en un equipo nuevo no existe
+            salida.unlink(missing_ok=True)
+            entrada.write_text(json.dumps({"turno": turno, **pedido}), encoding="utf-8")
+            ayudante = estado.get("ayudante_fa")
+            if ayudante is None or ayudante.poll() is not None:
+                extra = ({"creationflags": subprocess.CREATE_NO_WINDOW}
+                         if os.name == "nt" else {})
+                # Lo que diga votar_fa queda en datos/votar_fa.log, por si hay que mirar
+                registro = open(CARPETA / "datos" / "votar_fa.log", "w", encoding="utf-8",
+                                errors="replace")
+                # En UTF-8: si no, Windows escribe las tildes a su manera y el log no se leía
+                entorno = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+                ayudante = estado["ayudante_fa"] = subprocess.Popen(
+                    config.comando("votar_fa", str(entrada), str(salida), str(os.getpid())),
+                    cwd=CARPETA, stdout=registro, stderr=subprocess.STDOUT, env=entorno,
+                    **extra)
+            fin = time.time() + espera
+            while time.time() < fin:
+                try:
+                    r = json.loads(salida.read_text(encoding="utf-8"))
+                    if r.get("turno") == turno and r.get("fin"):
+                        return r
+                except (OSError, ValueError, AttributeError):
+                    pass
+                if ayudante.poll() is not None:          # se ha cerrado sin contestar
+                    time.sleep(0.5)
+                    try:
+                        r = json.loads(salida.read_text(encoding="utf-8"))
+                        return r if r.get("turno") == turno else None
+                    except (OSError, ValueError, AttributeError):
+                        return None
+                time.sleep(1)
+            return None
+
+    def buscar_nombre(nombre):
+        buscador.value = nombre
+        buscador.update()
+        buscar(nombre)
+
+    def completar_al_momento(pid):
+        """Si a la película le faltan reparto, equipo o palabras clave (TMDb aún no ha
+        llegado a ella), se piden ahora y se vuelve a pintar la ficha."""
+        if pid in estado.setdefault("completadas", set()):
+            return
+        estado["completadas"].add(pid)
+
+        def tarea():
+            if not al_momento.falta_ficha(pid) or not al_momento.completar_ficha(pid):
+                return
+            rec = estado["rec"]
+            if rec:
+                rec.refrescar_pelicula(pid)
+            if estado["actual"] == (abrir_ficha, (pid,)):
+                abrir_ficha(pid)
+        en_hilo(tarea)
 
     # ---------- página de un alma gemela ----------
 
@@ -521,7 +1232,6 @@ def main(page: ft.Page):
         controles = [ft.Row([boton_volver()]), panel(ft.Column([
             ft.Text(a["nombre"], size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
             ft.Text(linea, color=GRIS, size=14),
-            enlace("Ver sus votaciones en FilmAffinity", url=a["url"]),
         ], spacing=6))]
 
         if a["recomendadas"]:
@@ -552,8 +1262,6 @@ def main(page: ft.Page):
             linea += f" · tu nota media: {nota_es(g['tu_media'])}"
         cabecera = [ft.Text(g["nombre"], size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
                     ft.Text(linea, color=GRIS, size=14)]
-        if g["url"]:
-            cabecera.append(enlace("Ver la lista completa en FilmAffinity", url=g["url"]))
         controles = [ft.Row([boton_volver()]), panel(ft.Column(cabecera, spacing=6))]
         if g["recomendadas"]:
             controles.append(ft.Text("Lo que te falta, ordenado para ti", size=17,
@@ -567,7 +1275,7 @@ def main(page: ft.Page):
 
     # ---------- páginas de persona y de productora ----------
 
-    def vista_lista(cabecera, pagina):
+    def vista_lista(cabecera, pagina, extra=None):
         controles = [ft.Row([boton_volver()]), panel(cabecera)]
         if pagina["recomendadas"]:
             controles.append(ft.Text("Lo que te falta, ordenado para ti", size=17,
@@ -577,6 +1285,8 @@ def main(page: ft.Page):
             controles.append(ft.Text("Las que has visto", size=17,
                                      weight=ft.FontWeight.BOLD, color=TEXTO))
             controles += [fila(r) for r in pagina["vistas"]]
+        if extra:
+            controles.append(extra)
         pintar_vista(controles)
 
     def resumen(pagina):
@@ -592,22 +1302,50 @@ def main(page: ft.Page):
             ft.Text(pagina["nombre"], size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
             ft.Text(roles, color=TEXTO, size=14),
             ft.Text(resumen(pagina), color=GRIS, size=14),
-            enlace("Ver su ficha completa en TMDb", url=pagina["url"]),
         ], spacing=6, expand=True)
         cabecera = ft.Row([poster(pagina["foto"], 120, 180), datos], spacing=20,
                           vertical_alignment=ft.CrossAxisAlignment.START)
-        vista_lista(cabecera, pagina)
+        extra = None
+        if pagina.get("fuera"):
+            extra = panel(ft.Column([
+                ft.Text("Títulos que aún no están en tu base de datos. Al pulsar, se abre "
+                        "su ficha con los datos de TMDb.", size=12, color=GRIS),
+                tira(pagina["fuera"])], spacing=8), "Más de su filmografía")
+        vista_lista(cabecera, pagina, extra)
+
+        # Su filmografía completa, de TMDb (una vez al mes por persona)
+        if not estado.setdefault("filmografias", set()) & {persona}:
+            estado["filmografias"].add(persona)
+
+            def tarea():
+                if al_momento.filmografia(persona) is None:
+                    return
+                if estado["actual"] == (abrir_persona, (persona,)):
+                    abrir_persona(persona)
+            en_hilo(tarea)
 
     def abrir_productora(productora):
         pagina = estado["rec"].pagina_productora(productora)
         lineas = [ft.Text(pagina["nombre"], size=26, weight=ft.FontWeight.BOLD, color=TEXTO)]
         if pagina["pais"]:
             lineas.append(ft.Text(f"Productora · {pagina['pais']}", color=TEXTO, size=14))
-        lineas += [ft.Text(resumen(pagina), color=GRIS, size=14),
-                   enlace("Ver en TMDb", url=pagina["url"])]
+        lineas.append(ft.Text(resumen(pagina), color=GRIS, size=14))
         vista_lista(ft.Column(lineas, spacing=6), pagina)
 
     # ---------- Google Drive ----------
+
+    def abrir_navegador(url):
+        """Abre el navegador desde la propia ventana (la que está delante): así Windows
+        lo trae al frente, en vez de dejarlo parpadeando en la barra de tareas."""
+        async def abrir():
+            try:
+                await ft.UrlLauncher().launch_url(url)
+            except Exception:
+                nube.abrir_delante(url)
+        try:
+            page.run_task(abrir)
+        except Exception:
+            nube.abrir_delante(url)
 
     def abrir_drive():
         cuerpo = ft.Column(spacing=12)
@@ -630,11 +1368,20 @@ def main(page: ft.Page):
             except Exception:
                 pass
 
-        def trabajo(funcion, fin):
-            """Ejecuta una tarea de Drive sin bloquear la ventana."""
+        def trabajo(funcion, fin, empezar=None):
+            """Ejecuta una tarea de Drive sin bloquear la ventana. Si ya hay otra en
+            marcha, lo dice (antes, el botón parecía no hacer nada)."""
             if ocupado["si"]:
+                aviso.value = f"Espera: todavía estoy con «{ocupado['que']}»."
+                try:
+                    aviso.update()
+                except Exception:
+                    pass
                 return
             ocupado["si"] = True
+            ocupado["que"] = (empezar or "lo anterior").rstrip(".")
+            if empezar:
+                progreso(empezar, 0)
 
             def tarea():
                 try:
@@ -644,24 +1391,24 @@ def main(page: ft.Page):
                     texto = str(error)
                 except Exception as error:
                     texto = f"No se pudo: {error.__class__.__name__}. ¿Hay conexión a internet?"
+                    nube.apuntar_fallo(error)
                 ocupado["si"] = False
                 pintar(texto)
-            page.run_thread(tarea)
+            en_hilo(tarea)
 
         def conectar():
-            progreso("Abriendo el navegador...")
-            trabajo(nube.conectar,
+            trabajo(lambda: nube.conectar(avisar=progreso, abrir=abrir_navegador),
                     lambda correo: f"Conectado como {correo or 'tu cuenta'}. "
-                                   "Ya puedes hacer la primera copia.")
+                                   "Ya puedes hacer la primera copia.",
+                    "Abriendo el navegador...")
 
         def copia():
-            progreso("Preparando la copia...", 0)
             trabajo(lambda: (nube.intercambiar_cambios(avisar=progreso),
                              nube.hacer_copia(avisar=progreso))[1],
-                    lambda tamano: f"Copia guardada ({megas(tamano)}).")
+                    lambda tamano: f"Copia guardada ({megas(tamano)}).",
+                    "Preparando la copia...")
 
         def cambios():
-            progreso("Intercambiando votos...")
 
             def fin(nuevas):
                 if nuevas:
@@ -771,7 +1518,7 @@ def main(page: ft.Page):
                         enlace("Restaurar la copia en este equipo", lambda e: restaurar()),
                         enlace("Desconectar la cuenta", lambda e: desconectar())],
                         spacing=24))
-                page.run_thread(leer_copia)
+                en_hilo(leer_copia)
             controles += [aviso, barra_progreso]
             cuerpo.controls = controles
             try:
@@ -803,29 +1550,40 @@ def main(page: ft.Page):
             time.sleep(0.35)
             if mia == estado["pulsacion"]:
                 buscar(valor)
-        page.run_thread(tarea)
+        en_hilo(tarea)
 
     # ---------- filtros por década y país ----------
 
-    estado_filtros = {"decada": None, "pais": None}
+    estado_filtros = {"decada": None, "pais": None, "antes_de": None, "joyas": None}
 
     def al_filtrar(clave, valor):
         estado_filtros[clave] = valor or None
         mostrar(estado["seccion"], vaciar_buscador=False)
 
     def quitar_filtros(e=None):
-        estado_filtros.update(decada=None, pais=None)
+        estado_filtros.update(decada=None, pais=None, antes_de=None, joyas=None)
         filtro_decada.value = TODAS
         filtro_pais.value = TODOS
+        filtro_joyas.value = False
         mostrar(estado["seccion"], vaciar_buscador=False)
 
     TODAS, TODOS = "todas", "todos"
     filtro_decada = ft.Dropdown(
-        label="Década", width=170, dense=True, value=TODAS, text_size=13,
+        label="Década", width=245, dense=True, value=TODAS, text_size=13,
         bgcolor=PANEL, border_color=LINEA,
         options=[ft.DropdownOption(key=TODAS, text="Todas")],
-        on_select=lambda e: al_filtrar(
-            "decada", None if e.control.value == TODAS else int(e.control.value)))
+        on_select=lambda e: al_elegir_decada(e.control.value))
+
+    def al_elegir_decada(valor):
+        # «Clásicos» es «antes de 1970»; las demás opciones son una década concreta
+        estado_filtros["antes_de"] = ANTES_DE_CLASICOS if valor == CLASICOS else None
+        al_filtrar("decada", None if valor in (TODAS, CLASICOS) else int(valor))
+
+    filtro_joyas = ft.Checkbox(
+        label="Solo joyas poco conocidas", value=False, label_style=ft.TextStyle(size=13),
+        tooltip="Películas con menos de 5.000 votos en FilmAffinity: las que casi nadie "
+                "te recomendaría",
+        on_change=lambda e: al_filtrar("joyas", bool(e.control.value)))
     filtro_pais = ft.Dropdown(
         label="País", width=230, dense=True, value=TODOS, text_size=13,
         bgcolor=PANEL, border_color=LINEA, editable=True, enable_filter=True,
@@ -835,13 +1593,14 @@ def main(page: ft.Page):
     quitar = enlace("Quitar filtros", quitar_filtros)
     barra_filtros = ft.Container(
         padding=ft.Padding(20, 10, 20, 0), visible=False,
-        content=ft.Row([filtro_decada, filtro_pais, quitar], spacing=14,
+        content=ft.Row([filtro_decada, filtro_pais, filtro_joyas, quitar], spacing=14,
                        vertical_alignment=ft.CrossAxisAlignment.CENTER))
 
     def rellenar_filtros(rec):
         """Las opciones salen de las películas que conozco."""
-        filtro_decada.options = [ft.DropdownOption(key=TODAS, text="Todas")] + [
-            ft.DropdownOption(key=str(d), text=f"Años {d % 100:02d}" if d >= 1900 else f"{d}s")
+        filtro_decada.options = [ft.DropdownOption(key=TODAS, text="Todas"),
+                                 ft.DropdownOption(key=CLASICOS, text="Clásicos (antes de 1970)")] + [
+            ft.DropdownOption(key=str(d), text=f"Años {d}")
             for d in reversed(rec.decadas())]
         filtro_pais.options = [ft.DropdownOption(key=TODOS, text="Todos")] + [
             ft.DropdownOption(key=p, text=p) for p in rec.paises()]
@@ -851,8 +1610,12 @@ def main(page: ft.Page):
 
     def texto_filtros():
         partes = []
+        if estado_filtros["joyas"]:
+            partes.append("joyas poco conocidas")
+        if estado_filtros["antes_de"]:
+            partes.append(f"clásicos anteriores a {estado_filtros['antes_de']}")
         if estado_filtros["decada"]:
-            partes.append(f"años {estado_filtros['decada'] % 100:02d}")
+            partes.append(f"años {estado_filtros['decada']}")
         if estado_filtros["pais"]:
             partes.append(f"de {estado_filtros['pais']}")
         return " · solo " + " y ".join(partes) if partes else ""
@@ -872,6 +1635,10 @@ def main(page: ft.Page):
                 mostrar(estado["seccion"], vaciar_buscador=False)
             return
         estado["buscando"] = True
+        estado["mas"] = []
+        estado["posiciones"] = []
+        estado["actual"] = None
+        pintar_atras()
         barra_filtros.visible = False
         estado["pila"], estado["actual"] = [], None
         resultados = estado["rec"].buscar(texto)
@@ -881,23 +1648,102 @@ def main(page: ft.Page):
         subtitulo.value = (f"{total} resultados para «{texto}»" if total
                            else f"No encuentro nada con «{texto}»")
         for p in personas:
-            lista.controls.append(ft.Container(
-                bgcolor=PANEL, border=ft.Border.all(1, LINEA), padding=8, ink=True,
-                on_click=lambda e, x=p["id"]: ir(abrir_persona, x),
-                content=ft.Row([
-                    poster(p["foto"], 46, 69),
-                    ft.Column([
-                        ft.Text(p["nombre"], size=15, weight=ft.FontWeight.BOLD, color=AZUL),
-                        ft.Text(f"{p['rol'] or 'Persona'} · {p['peliculas']} títulos en tu "
-                                f"base de datos", color=GRIS, size=12),
-                    ], spacing=2, expand=True),
-                ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER)))
+            lista.controls.append(fila_persona(
+                p, f"{p['rol'] or 'Persona'} · {p['peliculas']} títulos en tu base de datos"))
+        # Las personas que lleguen de TMDb van aquí, arriba, antes que las películas: si
+        # buscas a un actor, lo primero que ves es él
+        hueco_personas = ft.Column(spacing=8)
+        lista.controls.append(hueco_personas)
+        if resultados:
+            lista.controls.append(ft.Text("Películas", size=17, weight=ft.FontWeight.BOLD,
+                                          color=TEXTO, visible=bool(personas)))
+            estado["titulo_peliculas"] = lista.controls[-1]
         lista.controls.extend(fila(r) for r in resultados)
         refrescar_lista()
+        if len(texto) >= 3:
+            buscar_en_tmdb(texto, {p["id"] for p in personas}, {r["id"] for r in resultados},
+                           hueco_personas)
+
+    def fila_persona(p, detalle):
+        return ft.Container(
+            bgcolor=PANEL, border=ft.Border.all(1, LINEA), padding=8, ink=True,
+            on_click=lambda e, x=p["id"]: ir(abrir_persona, x),
+            content=ft.Row([
+                poster(p["foto"], 46, 69),
+                ft.Column([
+                    ft.Text(p["nombre"], size=15, weight=ft.FontWeight.BOLD, color=AZUL),
+                    ft.Text(detalle, color=GRIS, size=12),
+                ], spacing=2, expand=True),
+            ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+    def buscar_en_tmdb(texto, personas_ya, peliculas_ya, hueco_personas=None):
+        """Completa la búsqueda con TMDb: personas y películas que no están en tu base de
+        datos. Se pinta debajo cuando llega, sin salir de la aplicación."""
+        cache = estado.setdefault("busquedas_tmdb", {})
+        aviso = ft.Container(cargando_texto("Buscando también en TMDb..."))
+        (hueco_personas.controls if hueco_personas is not None else lista.controls).append(aviso)
+        refrescar_lista()
+
+        def pintar(d):
+            if not (estado.get("buscando") and (buscador.value or "").strip() == texto):
+                return
+            for sitio in (lista.controls, hueco_personas.controls if hueco_personas is not None else []):
+                if aviso in sitio:
+                    sitio.remove(aviso)
+            nuevas_personas = [p for p in (d or {}).get("personas", []) if p["id"] not in personas_ya]
+            nuevas_pelis = [p for p in (d or {}).get("peliculas", [])
+                            if not p.get("id") or p["id"] not in peliculas_ya]
+            if nuevas_personas:
+                # Primero quien se llama exactamente así; luego, el orden de TMDb (fama)
+                buscado = sin_acentos(texto).strip()
+                nuevas_personas.sort(key=lambda p: sin_acentos(p.get("nombre") or "").strip() != buscado)
+                filas_personas = []
+                for p in nuevas_personas[:12]:
+                    foto = f"{FOTO_GRANDE}{p['foto']}" if p.get("foto") else None
+                    detalle = p.get("rol") or "Persona"
+                    if p.get("conocida_por"):
+                        detalle += " · " + ", ".join(p["conocida_por"])
+                    filas_personas.append(fila_persona({**p, "foto": foto}, detalle))
+                if hueco_personas is not None and hueco_personas in lista.controls:
+                    hueco_personas.controls = filas_personas
+                    if estado.get("titulo_peliculas") is not None:
+                        estado["titulo_peliculas"].visible = True
+                else:
+                    lista.controls.append(ft.Text("Más personas (TMDb)", size=17,
+                                                  weight=ft.FontWeight.BOLD, color=TEXTO))
+                    lista.controls.extend(filas_personas)
+            if nuevas_pelis:
+                lista.controls.append(ft.Text("Más películas (TMDb)", size=17,
+                                              weight=ft.FontWeight.BOLD, color=TEXTO))
+                lista.controls.append(tira([
+                    {**p, "pie": str(p["anio"] or ""),
+                     "poster": f"{POSTER_GRANDE}{p['poster']}" if p.get("poster") else None}
+                    for p in nuevas_pelis]))
+            if (nuevas_personas or nuevas_pelis) and subtitulo.value.startswith("No encuentro"):
+                subtitulo.value = f"Resultados para «{texto}» (de TMDb)"
+            refrescar_lista()
+
+        if texto in cache:
+            pintar(cache[texto])
+            return
+
+        def tarea():
+            time.sleep(0.5)        # si sigues escribiendo, no se pregunta por cada letra
+            if (buscador.value or "").strip() != texto:
+                return
+            d = al_momento.buscar_tmdb(texto)
+            if d is not None:
+                cache[texto] = d
+            pintar(d)
+        en_hilo(tarea)
 
     # ---------- secciones ----------
 
     def mostrar(nombre, vaciar_buscador=True, completo=False):
+        estado["mas"] = []
+        estado["posiciones"] = []
+        estado["actual"] = None
+        pintar_atras()
         estado["seccion"] = nombre
         estado["nota_activa"] = None
         estado["buscando"] = False
@@ -954,24 +1800,33 @@ def main(page: ft.Page):
                             ft.Text(accion, color=CAJA_TUYA, size=13, weight=ft.FontWeight.BOLD),
                         ], spacing=2, expand=True),
                         caja_nota(nota_corta(r["tu_nota"]), "tu nota", CAJA_TUYA),
-                        ft.Button("Votar en FilmAffinity", url=r["url"],
-                                  style=ft.ButtonStyle(bgcolor=CAJA_MEDIA, color="#ffffff")),
+                        boton_enviar_ahora(),
                     ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER)))
         elif op.get("jellyfin"):
             pintar_jellyfin(rec)
+        elif op.get("sugerencias"):
+            pintar_sugerencias(rec)
+        elif op.get("interesan"):
+            pintar_me_interesan(rec)
         elif op["volver"]:
             subtitulo.value = "Reencuentros y segundas oportunidades"
             for v in rec.volver_a_ver(10):
                 lista.controls.append(tarjeta(v, v["motivo"], con_marcas=False))
         else:
             subtitulo.value = f"Tu nota media: {nota_es(rec.media)}{texto_filtros()}"
-            recomendadas = rec.recomendar(op)
-            for r in recomendadas:
+            # Scroll infinito: se calculan de una vez y se pintan de POR_TANDA en POR_TANDA
+            recomendadas = rec.recomendar(op, cuantas=TOPE_LISTA)
+            estado["mas"] = recomendadas[POR_TANDA:]
+            for r in recomendadas[:POR_TANDA]:
                 lista.controls.append(tarjeta(r, " · ".join(r["razones"])))
             if not recomendadas and filtros_activos():
                 lista.controls.append(ft.Text(
                     "No encuentro nada que recomendarte con esos filtros. "
                     "Prueba con otra década u otro país.", color=GRIS, size=14))
+            elif not recomendadas and estado.get("afinando"):
+                lista.controls.append(cargando_texto(
+                    "Reuniendo tus primeras recomendaciones... Aparecerán aquí solas en "
+                    "cuanto tenga un poco más de tus votos."))
         if completo:
             page.update()
         else:
@@ -979,6 +1834,90 @@ def main(page: ft.Page):
 
     def titulo_bloque(texto):
         return ft.Text(texto, size=17, weight=ft.FontWeight.BOLD, color=TEXTO)
+
+    def pintar_me_interesan(rec):
+        orden = estado.get("orden_interesan", "fecha")
+        pelis = rec.me_interesan(orden)
+        if not pelis:
+            subtitulo.value = "Tu lista de películas que quieres ver pronto"
+            lista.controls.append(ft.Text(
+                "Aún está vacía. Pulsa «Me interesa» en cualquier recomendación o ficha y "
+                "la película vendrá aquí. Al votarla, sale de la lista sola.",
+                color=GRIS, size=14))
+            return
+        subtitulo.value = (f"{len(pelis)} películas que quieres ver pronto" if len(pelis) != 1
+                           else "1 película que quieres ver pronto")
+
+        def cambiar(nuevo):
+            estado["orden_interesan"] = nuevo
+            mostrar("Me interesan")
+        opciones = []
+        for clave, texto in (("fecha", "las últimas que añadí"),
+                             ("gustos", "las que más me van a gustar")):
+            opciones.append(ft.Text(texto, size=13, color=TEXTO, weight=ft.FontWeight.BOLD)
+                            if clave == orden else
+                            enlace(texto, lambda e, c=clave: cambiar(c)))
+        lista.controls.append(ft.Row([ft.Text("Primero:", size=13, color=GRIS)] + opciones,
+                                     spacing=12))
+        for r in pelis:
+            partes = [f"Añadida el {fecha_larga(r['añadida'])}" if r.get("añadida") else None]
+            partes += r.get("razones") or []
+            lista.controls.append(tarjeta(r, " · ".join(p for p in partes if p),
+                                          con_marcas="interesa"))
+
+    def pintar_sugerencias(rec):
+        subtitulo.value = "Ideas para ver, sacadas de lo que sé de ti"
+        s = rec.sugerencias()
+
+        def ayuda(r):
+            texto = " · ".join(r.get("razones") or [])
+            if r.get("sinopsis"):
+                texto += ("\n\n" if texto else "") + r["sinopsis"][:300]
+            return texto or None
+
+        def estanteria(titulo, explicacion, pelis):
+            for r in pelis:
+                r.setdefault("ayuda", ayuda(r))
+            lista.controls.append(ft.Column([
+                titulo_bloque(titulo),
+                ft.Text(explicacion, color=GRIS, size=13),
+                ft.Container(tira(pelis), padding=ft.Padding(0, 6, 0, 0)),
+            ], spacing=2))
+
+        def porque(grupo):
+            nota = (f"Le diste un {nota_corta(grupo['tu_nota'])}. "
+                    if grupo["tu_nota"] is not None else "")
+            estanteria(f"Porque te gustó {grupo['titulo']}",
+                       nota + "Quien disfrutó de ella suele disfrutar de estas.",
+                       grupo["peliculas"])
+
+        # Una de «porque te gustó», los estrenos, tus almas y el resto de «porque te gustó»
+        for grupo in s["porque"][:1]:
+            porque(grupo)
+        if s["estrenos"]:
+            for r in s["estrenos"]:
+                r["con_ficha"] = bool(r.get("id")) and r["id"] in rec.fichas
+            estanteria("Estrenos para ti",
+                       "De los últimos meses, en cines y plataformas, los que encajan con tus "
+                       "gustos.",
+                       s["estrenos"])
+        else:
+            lista.controls.append(ft.Column([
+                titulo_bloque("Estrenos para ti"),
+                ft.Text("Aún no he buscado estrenos. Lo hago en TMDb una vez por semana, al "
+                        "sincronizar; aparecerán aquí.", color=GRIS, size=13)], spacing=2))
+        if s["almas"]:
+            estanteria("Lo que adoran tus almas gemelas",
+                       "Sus 8, 9 y 10 que aún no has visto, de las almas más afines a ti.",
+                       s["almas"])
+            lista.controls.append(enlace("Ver tus almas gemelas, de más a menos afín",
+                                         lambda e: mostrar("Almas gemelas")))
+        for grupo in s["porque"][1:]:
+            porque(grupo)
+        if not s["porque"] and not s["almas"]:
+            lista.controls.insert(0, ft.Text(
+                "Cuando tenga más de tus votos y de tus almas gemelas, aquí verás ideas "
+                "agrupadas por las películas que te gustaron.", color=GRIS, size=14))
 
     def pintar_jellyfin(rec):
         pagina = rec.pagina_jellyfin(filtros_activos())
@@ -1017,6 +1956,8 @@ def main(page: ft.Page):
         for nombre, _ in SECCIONES:
             activo = nombre == estado["seccion"]
             texto = nombre
+            if nombre in SIN_PESTANA and not activo:
+                continue
             if nombre == "Mi Jellyfin" and not (jellyfin.configurado() or
                                                  (estado["rec"] and estado["rec"].jellyfin)):
                 continue
@@ -1024,6 +1965,9 @@ def main(page: ft.Page):
                 if not pendientes:
                     continue
                 texto = f"{nombre} ({pendientes})"
+            if nombre == "Me interesan" and estado["rec"]:
+                n = estado["rec"].cuantas_interesan()
+                texto = f"{nombre} ({n})" if n else nombre
             botones.controls.append(ft.Container(
                 padding=ft.Padding(14, 10, 14, 10),
                 bgcolor=PANEL if activo else None,
@@ -1035,19 +1979,55 @@ def main(page: ft.Page):
 
     # ---------- sincronizar ----------
 
+    # Estado de la sincronización en la barra superior: rueda girando, qué está haciendo
+    # («Sincronizando tus 2.050 votos»), barra con el porcentaje y el detalle
+    # («650 de 2.050 · quedan unos 12 min»). Lo calcula progreso.Progreso.
+    sync_rueda = ft.ProgressRing(width=22, height=22, stroke_width=3, color=NARANJA,
+                                 bgcolor="#2f5d93", visible=False)
+    sync_titulo = ft.Text("", color="#ffffff", size=13, weight=ft.FontWeight.BOLD,
+                          max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)
+    sync_pct = ft.Text("", color=NARANJA, size=13, weight=ft.FontWeight.BOLD)
     sync_texto = ft.Text("", color="#cfd8e3", size=12, max_lines=1,
-                         overflow=ft.TextOverflow.ELLIPSIS, width=330)
+                         overflow=ft.TextOverflow.ELLIPSIS, width=340)
+    sync_barra = ft.ProgressBar(width=340, height=7, color=NARANJA, bgcolor="#2f5d93",
+                                border_radius=4, visible=False)
+    sync_cabeza = ft.Row([ft.Container(sync_titulo, expand=True), sync_pct], width=340,
+                         spacing=8, visible=False)
+    sync_estado = ft.Row([
+        sync_rueda,
+        ft.Column([sync_cabeza, sync_barra, sync_texto], spacing=3, tight=True,
+                  alignment=ft.MainAxisAlignment.CENTER),
+    ], spacing=10, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+    def pintar_progreso(prog):
+        """Lleva a la barra superior lo que dice el Progreso."""
+        sync_titulo.value = prog.titulo
+        sync_texto.value = prog.detalle
+        quieto = prog.paso in ("al_dia", "parado")    # esperando a la próxima revisión
+        sync_pct.value = "" if quieto else prog.porcentaje()
+        sync_barra.value = prog.fraccion
+        sync_rueda.value = 1 if prog.paso in ("listo", "pausa", "al_dia", "parado") else None
+        sync_rueda.color = ("#9fb0c4" if prog.paso in ("pausa", "parado") else
+                            VERDE if prog.paso == "al_dia" else NARANJA)
+        sync_estado.tooltip = prog.completo or None   # al pasar el ratón, el texto entero
+        sync_cabeza.visible = sync_rueda.visible = True
+        sync_barra.visible = not quieto
+
     sync_boton = ft.Button("Sincronizar", icon=ft.Icons.SYNC,
                            style=ft.ButtonStyle(bgcolor="#2f5d93", color="#ffffff"),
                            on_click=lambda e: sincronizar())
     drive_boton = ft.IconButton(ft.Icons.CLOUD_OUTLINED, icon_color="#ffffff",
                                 tooltip="Copia en Google Drive",
                                 on_click=lambda e: ir(abrir_drive))
+    atras = ft.IconButton(ft.Icons.ARROW_BACK, icon_color="#ffffff", visible=False,
+                          tooltip="Atrás (Alt + flecha izquierda)", on_click=volver)
     ajustes_boton = ft.IconButton(ft.Icons.SETTINGS_OUTLINED, icon_color="#ffffff",
                                   tooltip="Ajustes", on_click=lambda e: ir(abrir_ajustes))
 
     def avisar_barra(texto, fraccion=None):
         sync_texto.value = texto
+        # Si no cabe, se lee entero al pasar el ratón
+        sync_texto.tooltip = texto if texto and len(texto) > 45 else None
         try:
             sync_texto.update()
         except Exception:
@@ -1086,7 +2066,7 @@ def main(page: ft.Page):
                 recargar()
                 if estado["seccion"] == "Mi Jellyfin" and not estado["actual"]:
                     mostrar("Mi Jellyfin")
-        page.run_thread(tarea)
+        en_hilo(tarea)
 
     def drive_en_segundo_plano(con_copia):
         """Intercambia votos con tus otros equipos y, si toca, sube la copia completa."""
@@ -1110,54 +2090,287 @@ def main(page: ft.Page):
         if nuevas:
             recargar()
 
-    def sincronizar():
-        proceso = estado.get("proceso")
-        if proceso:                       # está en marcha: el botón sirve para detenerlo
-            proceso.terminate()
+    def afinar(linea, prog):
+        """Mientras la primera descarga sigue, las recomendaciones ya se ven: aviso arriba
+        y recarga cada poco para que se vayan afinando solas."""
+        if linea.startswith("Primeras recomendaciones posibles"):
+            estado["afinando"] = True
+            estado["recargada"] = time.time()
+        elif linea.startswith("Primeras recomendaciones listas"):
+            estado["afinando"] = False
+            afinando.visible = False
+            afinando.update()
+            if estado["modo"] == "normal":
+                recargar()
             return
+        if estado["modo"] != "normal":
+            return
+        if linea.startswith("1. Todos tus votos"):
+            estado["leyendo_todos"] = True       # tu lista entera, no solo lo nuevo
+        if not estado.get("afinando"):
+            # Fuera de la primera descarga: mientras lee tu lista entera de votos, aviso de
+            # que puede colarse alguna vista; y al acabar, las listas se rehacen sin ellas
+            acaban_votos = estado.get("paso_previo") == "votos" and prog.paso != "votos"
+            estado["paso_previo"] = prog.paso
+            if prog.paso == "votos" and estado.get("leyendo_todos"):
+                afinando_texto.value = (
+                    "Aún estoy leyendo tus votos"
+                    + (f" ({prog.porcentaje()})" if prog.fraccion is not None else "")
+                    + ". Hasta que acabe puede colarse alguna que ya has visto.")
+                afinando_barra.value = prog.fraccion
+                afinando.visible = True
+                afinando.update()
+                if (re.match(r"P[áa]gina \d+/\d+", linea)
+                        and time.time() - estado.get("recargada", 0) > 120):
+                    estado["recargada"] = time.time()
+                    recargar()
+            elif acaban_votos:
+                estado["leyendo_todos"] = False
+                if afinando.visible:
+                    afinando.visible = False
+                    afinando.update()
+                recargar()
+            return
+        if prog.paso == "votos" and prog.fraccion is not None:
+            afinando_texto.value = (
+                f"Afinando tus recomendaciones: aún estoy leyendo tus votos "
+                f"({prog.porcentaje()}). Puede colarse alguna que ya has visto; se irá "
+                "corrigiendo sola.")
+            afinando_barra.value = prog.fraccion
+        else:
+            afinando_texto.value = ("Afinando tus recomendaciones: añadiendo pósters y "
+                                    "géneros...")
+            afinando_barra.value = None
+        afinando.visible = True
+        afinando.update()
+        # Recarga: al terminar de leer tus votos (para quitar las que ya has visto), al
+        # llegar los pósters y, mientras tanto, como mucho cada 45 s
+        acaban_votos = estado.get("paso_previo") == "votos" and prog.paso != "votos"
+        estado["paso_previo"] = prog.paso
+        if (acaban_votos or linea.startswith("[TMDb]")
+                or (re.match(r"P[áa]gina \d+/\d+", linea)
+                    and time.time() - estado.get("recargada", 0) > 45)):
+            estado["recargada"] = time.time()
+            recargar()
+
+    def contar_almas():
+        try:
+            bd = config.conectar()
+            try:
+                return bd.execute("SELECT COUNT(*) FROM almas").fetchone()[0]
+            finally:
+                bd.close()
+        except Exception:
+            return 0
+
+    def sincronizar():
+        """Botón de la barra: arranca el gestor, lo detiene o, si está esperando a la
+        siguiente revisión, le pide que la haga ya."""
+        if estado.get("proceso"):
+            prog = estado.get("progreso")
+            if prog and prog.paso == "al_dia":
+                segundo_plano.orden("ahora")
+                sync_texto.value = "Revisando ahora..."
+            else:
+                estado["detenido_a_mano"] = True     # no relanzarlo solo hasta que lo pidas
+                sync_texto.value = "Deteniendo..."
+                sync_boton.disabled = True
+                en_hilo(detener_gestor)
+            page.update()
+            return
+        estado["detenido_a_mano"] = False
+        lanzar_gestor()
+
+    def detener_gestor():
+        """Pide al gestor que pare. Si a los 30 s sigue vivo (atascado esperando a
+        FilmAffinity, por ejemplo), se cierra a la fuerza: lo descargado ya está guardado."""
+        segundo_plano.orden("parar")
+        fin = time.time() + 30
+        while time.time() < fin:
+            time.sleep(1)
+            if not segundo_plano.en_marcha():
+                return
+        avisar_barra("El gestor no respondía; lo he cerrado a la fuerza.")
+        segundo_plano.forzar_cierre()
+
+    def lanzar_gestor():
+        estado["proceso"] = True             # ocupado desde ya (evita dobles pulsaciones)
+        sync_boton.disabled = True
+        page.update()
 
         def tarea():
-            entorno = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-            extra = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-            proceso = subprocess.Popen(
-                [sys.executable, "-u", "gestor_descargas.py"], cwd=CARPETA, env=entorno,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                encoding="utf-8", errors="replace", **extra)
-            estado["proceso"] = proceso
-            sync_boton.content = "Detener"
-            sync_boton.icon = ft.Icons.STOP
-            sync_texto.value = "Sincronizando con FilmAffinity a ritmo tranquilo..."
-            page.update()
-            for linea in proceso.stdout:
-                linea = linea.strip()
-                if linea:
-                    sync_texto.value = linea
-                    sync_texto.update()
-                    for oyente in list(estado["oyentes"]):
-                        oyente(linea)
-            codigo = proceso.wait()
-            estado["proceso"] = None
-            sync_boton.content = "Sincronizar"
-            sync_boton.icon = ft.Icons.SYNC
-            if codigo == 2:
-                sync_texto.value = "Ya hay un gestor en marcha en otra ventana."
-            elif codigo == 0:
-                sync_texto.value = f"Sincronizado a las {datetime.now():%H:%M}."
-            else:
-                sync_texto.value = f"Sincronización detenida a las {datetime.now():%H:%M}."
-            page.update()
-            for oyente in list(estado["oyentes"]):
-                oyente(None)                 # aviso de que el gestor ha terminado
-            if estado["modo"] != "normal":
-                if codigo == 0 and estado["modo"] == "primera":
-                    entrar_normal()
+            if segundo_plano.en_marcha():      # p. ej., lo arrancó Windows hace un momento
+                segundo_plano.orden("con_ventana")
+                seguir_gestor()
                 return
-            # Recarga los datos; si estás en una lista, la redibuja con lo nuevo
-            recargar()
-            if codigo == 0:
-                drive_en_segundo_plano(con_copia=True)
+            try:
+                proceso = segundo_plano.lanzar(continuo=segundo_plano.automatico())
+            except OSError as error:
+                estado["proceso"] = None
+                sync_boton.disabled = False
+                sync_texto.value = f"No he podido arrancar la sincronización ({error})."
+                page.update()
+                return
+            seguir_gestor(proceso)
+        en_hilo(tarea)
 
-        page.run_thread(tarea)
+    def pintar_boton(prog=None):
+        """El botón de la barra según lo que hace el gestor."""
+        if not estado.get("proceso"):
+            sync_boton.content, sync_boton.icon = "Sincronizar", ft.Icons.SYNC
+            sync_boton.tooltip = None
+        elif prog and prog.paso == "al_dia":
+            sync_boton.content, sync_boton.icon = "Revisar ahora", ft.Icons.SYNC
+            sync_boton.tooltip = ("Cine Joyas se mantiene al día solo; con esto no esperas "
+                                  "a la próxima revisión.")
+        else:
+            sync_boton.content, sync_boton.icon = "Detener", ft.Icons.STOP
+            sync_boton.tooltip = None
+
+    def seguir_gestor(proceso=None):
+        """Lee lo que el gestor va escribiendo y lo lleva a la barra, a la pantalla de
+        preparación y a las listas. Vale para uno recién lanzado (proceso) y para uno que
+        ya estaba en marcha, quizá desde que se encendió el equipo: entonces lo ya escrito
+        se lee de golpe para saber por dónde va, sin avisar a nadie."""
+        estado["proceso"] = True
+        salida = segundo_plano.SALIDA
+        # Solo una lectura a la vez: si se vuelve a llamar, la anterior se retira
+        estado["lector"] = mi_lector = estado.get("lector", 0) + 1
+
+        def vivo():
+            if proceso is not None:
+                return proceso.poll() is None
+            return segundo_plano.en_marcha()
+
+        def lineas():
+            """(línea, en_vivo) según llegan; (None, True) si el gestor vacía la salida
+            porque empieza otra revisión."""
+            while not salida.exists() and vivo():
+                time.sleep(0.5)
+            if not salida.exists():
+                return
+            with open(salida, encoding="utf-8", errors="replace") as archivo:
+                ya_escrito = 0 if proceso is not None else salida.stat().st_size
+                comprobado = time.time()
+                while True:
+                    linea = archivo.readline()
+                    if linea:
+                        yield linea, archivo.tell() > ya_escrito
+                        continue
+                    if ya_escrito:                 # leído lo que había: desde aquí, en vivo
+                        ya_escrito = 0
+                        yield "", True
+                    try:
+                        if salida.stat().st_size < archivo.tell():
+                            archivo.seek(0)
+                            ya_escrito = 0
+                            yield None, True
+                            continue
+                    except OSError:
+                        pass
+                    if estado.get("lector") != mi_lector or estado.get("cerrada"):
+                        return
+                    if time.time() - comprobado > (1 if proceso is not None else 3):
+                        comprobado = time.time()
+                        if not vivo():
+                            for resto in archivo.readlines():
+                                yield resto, True
+                            return
+                    time.sleep(0.3)
+
+        def tarea():
+            prog = estado["progreso"] = Progreso(n_almas=contar_almas())
+            en_vivo_antes = proceso is not None
+            sync_boton.disabled = False
+            pintar_boton(prog)
+            pintar_progreso(prog)
+            page.update()
+            for linea, en_vivo in lineas():
+                if linea is None:                  # otra revisión: la salida empieza de cero
+                    prog = estado["progreso"] = Progreso(n_almas=contar_almas())
+                    continue
+                if en_vivo and not en_vivo_antes:  # ya leído lo que había: ahora, en vivo
+                    en_vivo_antes = True
+                    prog.olvidar_ritmo()
+                    pintar_progreso(prog)
+                    pintar_boton(prog)
+                    if prog.paso not in (None, "al_dia", "parado"):
+                        estado["afinando"] = estado["modo"] == "normal" and \
+                            config.leer("primera_descarga") == "en_curso"
+                    page.update()
+                linea = linea.strip()
+                if not linea:
+                    continue
+                cambia = prog.linea(linea)
+                if not en_vivo:
+                    continue
+                if cambia:
+                    pintar_progreso(prog)
+                    pintar_boton(prog)
+                    try:
+                        sync_estado.update()
+                        sync_boton.update()
+                    except Exception:
+                        pass
+                for oyente in list(estado["oyentes"]):
+                    oyente(linea)
+                afinar(linea, prog)
+                if linea.startswith("Pasada terminada"):
+                    revision_terminada()
+            if estado.get("lector") != mi_lector or estado.get("cerrada"):
+                return                             # la ha relevado otra lectura
+            if not en_vivo_antes:                  # el gestor acabó mientras leía
+                pintar_progreso(prog)
+            gestor_terminado(prog)
+
+        en_hilo(tarea)
+
+    def revision_terminada():
+        """El gestor ha terminado una revisión (y en modo continuo espera a la siguiente)."""
+        for oyente in list(estado["oyentes"]):
+            oyente(None)
+        if estado.get("afinando"):
+            estado["afinando"] = False
+            afinando.visible = False
+        if estado["modo"] != "normal":
+            if estado["modo"] == "primera":
+                entrar_normal()
+            return
+        recargar()                        # si estás en una lista, la redibuja con lo nuevo
+        drive_en_segundo_plano(con_copia=True)
+
+    def gestor_terminado(prog):
+        estado["proceso"] = None
+        sync_boton.disabled = False
+        if estado.get("afinando"):
+            estado["afinando"] = False
+            afinando.visible = False
+        sync_barra.visible = sync_cabeza.visible = sync_rueda.visible = False
+        pintar_boton()
+        hora = f"{datetime.now():%H:%M}"
+        if prog.paso == "al_dia":
+            sync_texto.value = f"Sincronizado a las {hora}."
+        elif prog.paso == "pausa":
+            sync_texto.value = prog.detalle
+            sync_estado.tooltip = prog.completo or None
+        else:
+            sync_texto.value = f"Sincronización detenida a las {hora}."
+        page.update()
+        for oyente in list(estado["oyentes"]):
+            oyente(None)                  # aviso de que el gestor ha terminado
+
+    def seguir_o_lanzar():
+        """Al abrir: si el gestor ya está en marcha (se quedó trabajando al cerrar la
+        ventana, o lo arrancó Windows), lo sigue; si no y está activado «al día solo»,
+        lo lanza."""
+        if estado.get("proceso"):
+            return
+        if segundo_plano.en_marcha():
+            segundo_plano.orden("con_ventana")      # con la ventana abierta sobra el icono
+            seguir_gestor()
+        elif (segundo_plano.automatico() and not estado.get("detenido_a_mano")
+              and estado["modo"] in ("normal", "primera")):
+            lanzar_gestor()
 
     # ---------- inicio: bienvenida, primera descarga o uso normal ----------
 
@@ -1189,6 +2402,8 @@ def main(page: ft.Page):
             abrir_primera_descarga()
         else:
             entrar_normal()
+        if estado["modo"] != "bienvenida":
+            seguir_o_lanzar()
 
     def modo_reducido():
         """Mientras no hay datos: sin pestañas, filtros ni buscador."""
@@ -1212,9 +2427,99 @@ def main(page: ft.Page):
         estado["rec"] = Recomendador()
         rellenar_filtros(estado["rec"])
         pestanas.visible = buscador.visible = sync_boton.visible = True
-        mostrar("Películas", completo=True)
+        mostrar("Recomendadas", completo=True)
         drive_en_segundo_plano(con_copia=False)   # trae los votos hechos en el móvil
         jellyfin_en_segundo_plano()               # por si has añadido películas
+        enviar_votos_a_fa(espera=0)               # los que quedaran sin pasar a FilmAffinity
+        comprobar_version()                       # ¿hay una versión nueva publicada?
+
+    # ---------- actualizaciones ----------
+
+    def comprobar_version(forzar=False, al_terminar=None):
+        """Pregunta a GitHub por la última versión (como mucho una vez al día)."""
+        def tarea():
+            try:
+                info = actualizar.comprobar(forzar)
+            except actualizar.ErrorActualizacion as error:
+                if al_terminar:
+                    al_terminar(str(error))
+                return
+            if info:
+                ofrecer_version(info)
+            if al_terminar:
+                al_terminar(f"Hay una versión nueva: la {info['version']}." if info else
+                            f"Tienes la última versión ({config.VERSION}).")
+        en_hilo(tarea)
+
+    def ofrecer_version(info):
+        version_barra.visible = False
+        version_texto.value = (f"Hay una versión nueva de Cine Joyas: la {info['version']} "
+                               f"(tienes la {config.VERSION}).")
+        acciones = []
+        if info.get("notas"):
+            acciones.append(enlace("Novedades", lambda e: ver_novedades(info)))
+        if actualizar.puede_instalar():
+            acciones.append(boton_azul("Actualizar ahora", ft.Icons.SYSTEM_UPDATE_ALT,
+                                       lambda: actualizar_ya(info)))
+        else:
+            version_texto.value += " Con Python se actualiza con «git pull»."
+        acciones.append(enlace("Ahora no", lambda e: ocultar_version()))
+        version_acciones.controls = acciones
+        aviso_version.visible = True
+        page.update()
+
+    def ocultar_version():
+        aviso_version.visible = False
+        page.update()
+
+    def ver_novedades(info):
+        page.show_dialog(ft.AlertDialog(
+            title=ft.Text(f"Novedades de la versión {info['version']}", size=18,
+                          weight=ft.FontWeight.BOLD),
+            content=ft.Container(ft.Column([ft.Markdown(info["notas"])], scroll=ft.ScrollMode.AUTO,
+                                           tight=True), width=520, height=360),
+            actions=[ft.TextButton("Cerrar", on_click=lambda e: page.pop_dialog())]))
+
+    def actualizar_ya(info):
+        version_acciones.controls = []
+        version_barra.visible = True
+        version_barra.value = 0
+        page.update()
+
+        def avisar(texto, fraccion=None):
+            version_texto.value = texto
+            version_barra.value = fraccion
+            try:
+                aviso_version.update()
+            except Exception:
+                pass
+
+        def tarea():
+            try:
+                carpeta = actualizar.descargar(info, avisar)
+                # El gestor usa los mismos archivos: hay que pararlo antes de copiar encima
+                if segundo_plano.en_marcha():
+                    avisar("Deteniendo la actualización en segundo plano...", None)
+                    segundo_plano.orden("parar")
+                    for _ in range(40):
+                        if not segundo_plano.en_marcha():
+                            break
+                        time.sleep(1)
+                if estado.get("ayudante_fa") and estado["ayudante_fa"].poll() is None:
+                    estado["ayudante_fa"].terminate()     # también usa los archivos del programa
+                actualizar.instalar(carpeta)
+            except (actualizar.ErrorActualizacion, OSError) as error:
+                version_barra.visible = False
+                avisar(f"No he podido actualizar: {error}")
+                version_acciones.controls = [enlace("Reintentar", lambda e: actualizar_ya(info)),
+                                             enlace("Ahora no", lambda e: ocultar_version())]
+                page.update()
+                return
+            avisar(f"Instalando la versión {info['version']}: Cine Joyas se cerrará y "
+                   "volverá a abrirse en unos segundos.", None)
+            time.sleep(2)
+            salir(False)
+        en_hilo(tarea)
 
     def cargando_texto(texto):
         return ft.Container(padding=40, alignment=ft.Alignment(0, 0), content=ft.Column(
@@ -1254,6 +2559,34 @@ def main(page: ft.Page):
                     "tu sesión iniciada y guárdala con Ctrl+S (página web completa o solo HTML).")
         return leido
 
+    def conectar_filmaffinity(al_terminar):
+        """Abre la ventanita de FilmAffinity (la del ayudante, votar_fa.py). Cuando
+        termina, llama a al_terminar con (usuario, nombre, almas), con un texto de error o
+        con None si la persona la ha cerrado sin entrar."""
+        if estado.get("conectando"):
+            return
+        estado["conectando"] = True
+
+        def tarea():
+            # En la misma ventanita que vota: la sesión que inicies aquí sirve luego para
+            # votar (antes eran dos ventanitas y había que entrar dos veces)
+            leido = None
+            try:
+                r = pedir_al_ayudante({"orden": "conectar"}, 1300)
+                if r is None:
+                    leido = ("No he podido abrir la ventanita de FilmAffinity en este equipo. "
+                             "Usa «Otras formas de empezar».")
+                elif r.get("conexion"):
+                    d = r["conexion"]
+                    leido = d.get("error") or (d["usuario"], d.get("nombre"),
+                                               d.get("almas", []))
+            except (OSError, ValueError, KeyError) as error:
+                leido = f"No he podido conectar con FilmAffinity ({error})."
+            finally:
+                estado["conectando"] = False
+            al_terminar(leido)
+        en_hilo(tarea)
+
     # ----- bienvenida -----
 
     def abrir_bienvenida():
@@ -1270,6 +2603,123 @@ def main(page: ft.Page):
         empezar = boton_azul("Empezar", ft.Icons.PLAY_ARROW, lambda: comenzar(),
                              color=CAJA_TUYA, desactivado=True)
         aviso_final = parrafo("", CAJA_TUYA, 13)
+        # Con la clave de TMDb incluida en el ejecutable no hace falta pedirla
+        pedir_tmdb = not config.token_tmdb()
+        aviso_conectar = parrafo("", GRIS, 13)
+        boton_conectar = boton_azul("Conectar con FilmAffinity", ft.Icons.LOGIN,
+                                    lambda: conectar(), color=CAJA_TUYA)
+        otras = ft.Column(visible=False, spacing=10)
+
+        def conectar():
+            boton_conectar.disabled = True
+            aviso_conectar.value = ("Inicia sesión en la ventanita de FilmAffinity. Cuando "
+                                    "entres, leo tus almas gemelas y se cierra sola.")
+            aviso_conectar.color = GRIS
+            page.update()
+            conectar_filmaffinity(conectado)
+
+        def conectado(leido):
+            boton_conectar.disabled = False
+            if isinstance(leido, tuple):
+                elegido["usuario"], elegido["nombre"], elegido["almas"] = leido
+                aviso_conectar.value = (f"Hola, {elegido['nombre'] or elegido['usuario']}: "
+                                        f"{len(elegido['almas'])} almas gemelas encontradas.")
+                aviso_conectar.color = AZUL
+                actualizar()
+                boton_conectar.visible = False
+                if nube.configurada():
+                    preguntar_copia()              # paso 2: ¿hay copia en Google Drive?
+                    page.update()
+                    return
+                if not pedir_tmdb or campo_tmdb.value.strip():
+                    comenzar()
+                    return
+                aviso_conectar.value += " Pon tu clave de TMDb y pulsa «Empezar»."
+            elif leido:
+                aviso_conectar.value, aviso_conectar.color = leido, CAJA_TUYA
+            else:
+                aviso_conectar.value = ("Se ha cerrado la ventanita sin entrar. Puedes "
+                                        "volver a intentarlo cuando quieras.")
+                aviso_conectar.color = GRIS
+            page.update()
+
+        paso2 = ft.Column(spacing=10, visible=False)
+        aviso_copia = parrafo("", GRIS, 13)
+        barra_copia = ft.ProgressBar(width=420, color=AZUL, bgcolor=LINEA, visible=False)
+
+        def preguntar_copia():
+            paso2.visible = True
+            paso2.controls = [
+                parrafo("2. ¿Tienes una copia en Google Drive?", negrita=True),
+                parrafo("Si ya usabas Cine Joyas (en este u otro equipo), recupera tu copia: "
+                        "en un minuto tendrás aquí tus recomendaciones, sin volver a descargar "
+                        "todos tus votos de FilmAffinity.", GRIS, 13),
+                ft.Row([boton_azul("Sí, recuperar mi copia", ft.Icons.RESTORE,
+                                   lambda: recuperar_copia()),
+                        boton_azul("No, empezar desde cero", ft.Icons.PLAY_ARROW,
+                                   lambda: desde_cero(), color=CAJA_TUYA)],
+                       spacing=12, wrap=True),
+                aviso_copia, barra_copia]
+
+        def desde_cero():
+            if pedir_tmdb and not campo_tmdb.value.strip():
+                aviso_copia.value = "Pon tu clave de TMDb (arriba) y vuelve a pulsar."
+                aviso_copia.color = CAJA_TUYA
+                aviso_copia.update()
+                return
+            comenzar()
+
+        def recuperar_copia():
+            for control in paso2.controls:
+                if isinstance(control, ft.Row):
+                    control.disabled = True
+            barra_copia.visible = True
+            barra_copia.value = None
+            aviso_copia.color = GRIS
+
+            def avisar(texto, fraccion=None):
+                aviso_copia.value = texto
+                barra_copia.value = fraccion
+                try:
+                    paso2.update()
+                except Exception:
+                    pass
+
+            def tarea():
+                try:
+                    if not nube.conectada():
+                        avisar("Se abre el navegador: elige tu cuenta de Google y acepta.")
+                        nube.conectar(avisar=avisar, abrir=abrir_navegador)
+                    avisar("Buscando tu copia en Google Drive...")
+                    if not nube.info_copia():
+                        avisar("No hay ninguna copia en esa cuenta de Google. Empiezo desde "
+                               "cero.", 1)
+                        time.sleep(2)
+                        comenzar()
+                        return
+                    nube.restaurar_copia(avisar=avisar)
+                except nube.ErrorNube as error:
+                    return fallo(str(error))
+                except Exception as error:
+                    return fallo(f"No se pudo ({error.__class__.__name__}). ¿Hay conexión?")
+                # La copia trae sus ajustes; lo de la ventanita (tú y tus almas) va encima
+                guardar_lo_elegido()
+                avisar("Copia recuperada.", 1)
+                pantalla_inicial()
+
+            def fallo(texto):
+                for control in paso2.controls:
+                    if isinstance(control, ft.Row):
+                        control.disabled = False
+                barra_copia.visible = False
+                avisar(texto + " Puedes volver a intentarlo o empezar desde cero.")
+                aviso_copia.color = CAJA_TUYA
+                paso2.update()
+            en_hilo(tarea)
+
+        def ver_otras(e):
+            otras.visible = not otras.visible
+            otras.update()
 
         def actualizar():
             empezar.disabled = not elegido["usuario"]
@@ -1298,9 +2748,7 @@ def main(page: ft.Page):
                 aviso_almas.color = AZUL
             actualizar()
 
-        def comenzar():
-            if not elegido["usuario"]:
-                return
+        def guardar_lo_elegido():
             config.preparar_tablas()
             config.guardar("usuario_fa", elegido["usuario"])
             if elegido["nombre"]:
@@ -1309,6 +2757,11 @@ def main(page: ft.Page):
                 config.guardar_almas(elegido["almas"])
             if campo_tmdb.value.strip():
                 config.guardar_env(TMDB_TOKEN=campo_tmdb.value.strip())
+
+        def comenzar():
+            if not elegido["usuario"]:
+                return
+            guardar_lo_elegido()
             config.guardar("primera_descarga", "en_curso")
             estado["modo"] = "primera"
             sync_boton.visible = True
@@ -1317,11 +2770,18 @@ def main(page: ft.Page):
             if not estado.get("proceso"):
                 sincronizar()
 
-        restaurar = ([boton_azul("Restaurar mi copia de Google Drive", ft.Icons.RESTORE,
-                                 lambda: ir(abrir_drive))]
-                     if nube.configurada() else
-                     [parrafo("Para restaurarla, primero rellena las claves de Google en Ajustes.",
-                              GRIS, 13), enlace("Abrir Ajustes", lambda e: ir(abrir_ajustes))])
+        otras.controls = [
+            parrafo("Si la ventanita no funciona en tu equipo: abre tu página de almas gemelas "
+                    "en el navegador, con tu sesión iniciada, guárdala con Ctrl+S y elígela "
+                    "aquí. O escribe solo tu número de usuario.", GRIS, 13),
+            ft.Row([boton_azul("Abrir mis almas gemelas", ft.Icons.OPEN_IN_NEW, None,
+                               url=config.URL_ALMAS),
+                    ft.Button("Elegir la página guardada", icon=ft.Icons.UPLOAD_FILE,
+                              on_click=cargar_almas)], spacing=12, wrap=True),
+            aviso_almas,
+            campo_usuario,
+            ft.Row([empezar, aviso_final], spacing=12),
+        ]
 
         pintar_vista([
             ft.Text("Bienvenido a Cine Joyas", size=28, weight=ft.FontWeight.BOLD, color=TEXTO),
@@ -1331,32 +2791,27 @@ def main(page: ft.Page):
                     "este equipo. FilmAffinity se consulta despacio, como lo haría una persona, "
                     "y lo demás se completa con TMDb y Wikidata."),
             panel(ft.Column([
-                parrafo("Si ya usas Cine Joyas en otro equipo, recupera tu copia y en un par de "
-                        "minutos lo tendrás todo aquí."),
-                ft.Row(restaurar, spacing=14, wrap=True)], spacing=10),
-                "¿Ya usas Cine Joyas en otro equipo?"),
-            panel(ft.Column([
-                parrafo("1. Tus almas gemelas", negrita=True),
-                parrafo("Abre tu página de almas gemelas en FilmAffinity, con tu sesión iniciada, "
-                        "y guárdala con Ctrl+S. Luego elígela aquí: de ella saco quién eres y "
-                        "quiénes son tus almas gemelas.", GRIS, 13),
-                ft.Row([boton_azul("Abrir mis almas gemelas", ft.Icons.OPEN_IN_NEW, None,
-                                   url=config.URL_ALMAS),
-                        ft.Button("Elegir la página guardada", icon=ft.Icons.UPLOAD_FILE,
-                                  on_click=cargar_almas)], spacing=12, wrap=True),
-                aviso_almas,
-                campo_usuario,
+                parrafo("1. Entra con tu cuenta de FilmAffinity", negrita=True),
+                parrafo("Se abrirá una ventanita con FilmAffinity. Inicia sesión como siempre: "
+                        "Cine Joyas no ve tu contraseña. Al entrar, leo quién eres y quiénes "
+                        "son tus almas gemelas, y esa misma sesión sirve después para pasar "
+                        "tus votos a FilmAffinity.", GRIS, 13),
+                ft.Row([boton_conectar], spacing=12),
+                aviso_conectar,
+                paso2,
+                ft.Column([
+                    parrafo("Tu clave de TMDb", negrita=True),
+                    parrafo("TMDb aporta géneros, palabras clave, repartos y recomendaciones. "
+                            "La clave es gratuita: crea una cuenta, entra en Ajustes > API y "
+                            "copia el «API Read Access Token».", GRIS, 13),
+                    ft.Row([campo_tmdb, enlace("Conseguir una clave",
+                                               url=config.URL_CLAVE_TMDB)],
+                           spacing=12, wrap=True),
+                ], spacing=8, visible=pedir_tmdb),
                 ft.Divider(color=LINEA),
-                parrafo("2. Tu clave de TMDb", negrita=True),
-                parrafo("TMDb aporta géneros, palabras clave, repartos y recomendaciones. La "
-                        "clave es gratuita: crea una cuenta, entra en Ajustes > API y copia el "
-                        "«API Read Access Token». Puedes ponerla más tarde, en Ajustes.",
-                        GRIS, 13),
-                ft.Row([campo_tmdb, enlace("Conseguir una clave", url=config.URL_CLAVE_TMDB)],
-                       spacing=12, wrap=True),
-                ft.Divider(color=LINEA),
-                ft.Row([empezar, aviso_final], spacing=12),
-            ], spacing=10), "Empezar desde cero"),
+                ft.Row([enlace("Otras formas de empezar", ver_otras, tamano=13)]),
+                otras,
+            ], spacing=10), "Empezar"),
             ft.Row([enlace("Ajustes (Jellyfin, Google Drive, claves)",
                            lambda e: ir(abrir_ajustes))]),
         ])
@@ -1387,14 +2842,64 @@ def main(page: ft.Page):
         lineas = []
         ver = boton_azul("Ver mis recomendaciones ya", ft.Icons.MOVIE, lambda: entrar_normal(),
                          color=CAJA_TUYA, desactivado=True)
+        # Círculo grande con el porcentaje del paso actual
+        anillo = ft.ProgressRing(width=132, height=132, stroke_width=11, color=NARANJA,
+                                 bgcolor="#e3e8ef", value=None)
+        pct = ft.Text("", size=28, weight=ft.FontWeight.BOLD, color=TEXTO)
+        titulo = ft.Text("Conectando con FilmAffinity...", size=22,
+                         weight=ft.FontWeight.BOLD, color=TEXTO)
+        detalle = ft.Text("", size=15, color=GRIS)
+        barra = ft.ProgressBar(height=10, color=NARANJA, bgcolor="#e3e8ef", border_radius=5,
+                               value=None)
+        pasos = ft.Column(spacing=10)
+
+        def fila_paso(numero, texto, situacion):
+            if situacion == "hecho":
+                icono = ft.Icon(ft.Icons.CHECK_CIRCLE, color=VERDE, size=26)
+            elif situacion == "ahora":
+                icono = ft.ProgressRing(width=22, height=22, stroke_width=3, color=NARANJA)
+            else:
+                icono = ft.Icon(ft.Icons.RADIO_BUTTON_UNCHECKED, color="#b5bdc8", size=26)
+            return ft.Row([
+                ft.Container(icono, width=26, height=26, alignment=ft.Alignment(0, 0)),
+                ft.Text(f"{numero}. {texto}", size=15,
+                        color=TEXTO if situacion != "pendiente" else GRIS,
+                        weight=ft.FontWeight.BOLD if situacion == "ahora" else None),
+            ], spacing=12)
+
+        def pintar_progreso_grande():
+            prog = estado.get("progreso")
+            if not estado.get("proceso"):
+                titulo.value = "En pausa"
+                detalle.value = "Pulsa «Sincronizar» para seguir por donde lo dejó."
+                anillo.value = barra.value = (prog.fraccion or 0) if prog else 0
+                pct.value = prog.porcentaje() if prog else ""
+            elif prog:
+                titulo.value, detalle.value = prog.titulo, prog.detalle
+                anillo.value = barra.value = prog.fraccion
+                pct.value = prog.porcentaje()
+            actual = prog.paso if prog else None
+            hechos = prog.hechos if prog else set()
+            pasos.controls = [
+                fila_paso(i, texto, "hecho" if clave in hechos else
+                          "ahora" if clave == actual else "pendiente")
+                for i, (clave, texto) in enumerate(PASOS, 1)]
+            try:
+                for control in (titulo, detalle, anillo, barra, pct, pasos):
+                    control.update()
+            except Exception:
+                pass
 
         def pintar_cifras():
             votos, almas, vuelta1, completas, peliculas = progreso_primera()
-            filas = [f"Tus votos descargados: {miles(votos)}",
-                     f"Almas gemelas con sus 9 y 10: {min(vuelta1, almas)} de {almas}",
-                     f"Almas gemelas completas (hasta el 7): {completas} de {almas}",
-                     f"Películas conocidas: {miles(peliculas)}"]
-            cifras.controls = [parrafo(f, TEXTO, 14) for f in filas]
+            filas = [("Tus votos descargados", miles(votos)),
+                     ("Almas gemelas con sus 9 y 10", f"{min(vuelta1, almas)} de {almas}"),
+                     ("Almas gemelas completas", f"{completas} de {almas}"),
+                     ("Películas conocidas", miles(peliculas))]
+            cifras.controls = [ft.Row([ft.Text(n, size=14, color=GRIS, width=230),
+                                       ft.Text(v, size=14, color=TEXTO,
+                                               weight=ft.FontWeight.BOLD)])
+                               for n, v in filas]
             ver.disabled = not votos
             try:
                 cifras.update()
@@ -1405,39 +2910,74 @@ def main(page: ft.Page):
         def oir(linea):
             if linea is None:
                 pintar_cifras()
+                pintar_progreso_grande()
+                return
+            if (linea.startswith(("Primeras recomendaciones posibles",
+                                  "Primeras recomendaciones listas"))
+                    and estado["modo"] == "primera"):
+                estado["afinando"] = linea.startswith("Primeras recomendaciones posibles")
+                entrar_normal()             # ya hay con qué recomendar: no hace falta esperar
                 return
             lineas.append(linea)
-            del lineas[:-10]
+            del lineas[:-8]
             registro.controls = [ft.Text(x, size=12, color=GRIS, font_family="Consolas")
                                  for x in lineas]
             try:
                 registro.update()
             except Exception:
                 pass
+            pintar_progreso_grande()
             if "Página" in linea or "votos" in linea or linea.startswith(("2.", "3.", "4.")):
                 pintar_cifras()
 
         estado["oyentes"][:] = [oir]
         nombre = config.mi_nombre() or config.mi_usuario()
+        principal = ft.Container(
+            bgcolor=PANEL, border=ft.Border.all(1, LINEA), border_radius=10,
+            padding=ft.Padding(28, 24, 28, 24),
+            content=ft.Column([
+                ft.Row([
+                    ft.Stack([anillo, ft.Container(pct, width=132, height=132,
+                                                   alignment=ft.Alignment(0, 0))],
+                             width=132, height=132),
+                    ft.Column([titulo, detalle, ft.Container(barra, width=520)],
+                              spacing=10, expand=True),
+                ], spacing=32, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ft.Divider(color=LINEA, height=30),
+                pasos,
+            ], spacing=6))
         pintar_vista([
             ft.Text(f"Preparando Cine Joyas para {nombre}", size=26,
                     weight=ft.FontWeight.BOLD, color=TEXTO),
-            parrafo("Primero bajo tus votos y lo que más adoran tus almas gemelas (de la más "
-                    "afín a la menos); con eso ya hay recomendaciones. Después sigo con el resto "
-                    "a un ritmo prudente, para que FilmAffinity no nos frene: puede llevar "
-                    "horas, pero no hace falta esperar. Puedes cerrar la ventana y seguir otro "
-                    "día: continuará por donde lo dejó al pulsar «Sincronizar»."),
-            panel(cifras, "Cómo va"),
+            parrafo("Primero bajo tus votos y lo que más adoran tus almas gemelas; en cuanto "
+                    "lo tenga, paso yo solo a tus recomendaciones. El resto sigue en segundo "
+                    "plano, a un ritmo prudente para que FilmAffinity no nos frene. Puedes "
+                    "cerrar la ventana: continuará por donde lo dejó al pulsar «Sincronizar».",
+                    GRIS, 14),
+            principal,
             ft.Row([ver]),
-            panel(registro, "Lo último que ha hecho"),
+            ft.Row([ft.Container(panel(cifras, "Cómo va"), expand=True),
+                    ft.Container(panel(registro, "Lo último que ha hecho"), expand=True)],
+                   spacing=14, vertical_alignment=ft.CrossAxisAlignment.START),
         ])
         pintar_cifras()
+        pintar_progreso_grande()
 
     # ----- ajustes -----
 
     def abrir_ajustes():
         env = config.leer_env()
         aviso = parrafo("", AZUL, 13)
+        aviso_version_ajustes = parrafo("", GRIS, 13)
+
+        def buscar_version(e):
+            aviso_version_ajustes.value = "Preguntando a GitHub..."
+            page.update()
+
+            def contar(texto):
+                aviso_version_ajustes.value = texto
+                page.update()
+            comprobar_version(forzar=True, al_terminar=contar)
 
         def campo(etiqueta, clave, secreto=False, ancho=420):
             return ft.TextField(label=etiqueta, value=env.get(clave, ""), dense=True,
@@ -1445,7 +2985,8 @@ def main(page: ft.Page):
                                 can_reveal_password=secreto, bgcolor=PANEL, border_color=LINEA,
                                 data=clave)
 
-        tmdb = campo("TMDb: API Read Access Token", "TMDB_TOKEN", True)
+        tmdb = campo("TMDb: API Read Access Token" + (" (opcional)" if
+                     config.clave_tmdb_incluida() else ""), "TMDB_TOKEN", True)
         jf_url = campo("Jellyfin: dirección (p. ej. http://192.168.1.50:8096)", "JELLYFIN_URL")
         jf_clave = campo("Jellyfin: clave de API", "JELLYFIN_CLAVE", True)
         jf_usuario = campo("Jellyfin: usuario (opcional)", "JELLYFIN_USUARIO", ancho=260)
@@ -1475,7 +3016,7 @@ def main(page: ft.Page):
                 aviso.update()
                 if estado["modo"] == "normal":
                     jellyfin_en_segundo_plano(True)
-            page.run_thread(tarea)
+            en_hilo(tarea)
 
         usuario = config.mi_usuario()
         bd = config.conectar()
@@ -1487,9 +3028,22 @@ def main(page: ft.Page):
             bd.close()
         aviso_almas = parrafo("", AZUL, 13)
 
+        def actualizar_almas(e=None):
+            aviso_almas.value = ("Inicia sesión en la ventanita de FilmAffinity si te lo pide; "
+                                 "se cierra sola al leer tus almas gemelas.")
+            aviso_almas.color = GRIS
+            aviso_almas.update()
+            conectar_filmaffinity(lambda leido: almas_leidas(leido, "Se ha cerrado la "
+                                                             "ventanita sin entrar."))
+
         async def importar_almas(e):
-            leido = await elegir_pagina_almas()
+            almas_leidas(await elegir_pagina_almas())
+
+        def almas_leidas(leido, si_nada=None):
             if leido is None:
+                if si_nada:
+                    aviso_almas.value, aviso_almas.color = si_nada, GRIS
+                    aviso_almas.update()
                 return
             if isinstance(leido, str):
                 aviso_almas.value, aviso_almas.color = leido, CAJA_TUYA
@@ -1508,28 +3062,102 @@ def main(page: ft.Page):
             aviso_almas.update()
 
         nombre = config.mi_nombre()
+        aviso_auto = parrafo("", GRIS, 13)
+
+        def cambiar_auto(e):
+            activo = e.control.value
+            config.guardar("actualizar_solo", "si" if activo else "no")
+            inicio.disabled = not activo
+            if not activo and inicio.value:
+                cambiar_inicio(None, False)
+            if activo:
+                aviso_auto.value = ("Hecho. Si ahora no está sincronizando, empezará en la "
+                                    "próxima sincronización.")
+                estado["detenido_a_mano"] = False
+                if not estado.get("proceso") and estado["modo"] == "normal":
+                    lanzar_gestor()
+                    aviso_auto.value = "Hecho. Ya está en marcha."
+            else:
+                aviso_auto.value = ("Hecho. Solo se sincronizará cuando pulses «Sincronizar», "
+                                    "y lo hará una vez.")
+                if estado.get("proceso"):
+                    segundo_plano.orden("parar")
+                    estado["detenido_a_mano"] = True
+            page.update()
+
+        def cambiar_inicio(e, valor=None):
+            activo = e.control.value if e else valor
+            try:
+                segundo_plano.poner_con_windows(activo)
+                inicio.value = activo
+                if e:
+                    aviso_auto.value = ("Hecho. Al encender el equipo se pondrá al día sin "
+                                        "abrir la ventana." if activo else
+                                        "Hecho. Ya no arranca al encender el equipo.")
+            except OSError as error:
+                inicio.value = segundo_plano.con_windows()
+                aviso_auto.value = f"No he podido cambiarlo ({error})."
+            page.update()
+
+        auto = ft.Switch(label="Mantener Cine Joyas al día automáticamente",
+                         value=segundo_plano.automatico(), on_change=cambiar_auto,
+                         active_color=AZUL, label_text_style=ft.TextStyle(size=14, color=TEXTO))
+        inicio = ft.Switch(label="Empezar al encender el equipo, sin abrir la ventana",
+                           value=segundo_plano.con_windows(), on_change=cambiar_inicio,
+                           disabled=(not segundo_plano.automatico()
+                                     or segundo_plano.carpeta_inicio() is None),
+                           active_color=AZUL, label_text_style=ft.TextStyle(size=14, color=TEXTO))
         pintar_vista([
             ft.Row([boton_volver()]),
             ft.Text("Ajustes", size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
             panel(ft.Column([
+                ft.Row([parrafo(f"Cine Joyas {config.VERSION}"),
+                        enlace("Buscar actualizaciones", buscar_version)], spacing=16),
+                aviso_version_ajustes,
+                parrafo("Al abrirse, Cine Joyas mira una vez al día si hay una versión nueva "
+                        "y te avisa arriba. Tus datos no se tocan al actualizar.", GRIS, 13),
+            ], spacing=8), "Versión"),
+            panel(ft.Column([
+                auto,
+                parrafo("Mira tus votos nuevos cada 3 horas y lo demás a su ritmo (novedades "
+                        "de tus almas gemelas, corrientes, fichas), siempre a paso tranquilo. "
+                        "Sigue aunque cierres la ventana, mientras el equipo esté encendido; "
+                        "las listas se actualizan solas.", GRIS, 13),
+                inicio,
+                ft.Dropdown(
+                    label="Al cerrar la ventana", width=320, dense=True, text_size=13,
+                    bgcolor=PANEL, border_color=LINEA, value=config.leer("al_cerrar", "preguntar"),
+                    options=[ft.DropdownOption(key="preguntar", text="Preguntar"),
+                             ft.DropdownOption(key="seguir", text="Seguir en segundo plano"),
+                             ft.DropdownOption(key="cerrar", text="Cerrar del todo")],
+                    on_select=lambda e: config.guardar("al_cerrar", e.control.value)),
+                aviso_auto,
+            ], spacing=8), "Actualización"),
+            panel(ft.Column([
                 parrafo(f"Usuario: {nombre + ' · ' if nombre else ''}{usuario or 'sin configurar'}"),
-                ft.Row([enlace("Ver mis votaciones en FilmAffinity",
-                               url=f"https://www.filmaffinity.com/es/userratings.php?user_id={usuario}")
-                        ] if usuario else []),
                 parrafo(f"Almas gemelas: {n_almas}" + (f" ({', '.join(nombres[:8])}"
                         f"{'...' if len(nombres) > 8 else ''})" if nombres else ""), GRIS, 13),
-                parrafo("Para añadir almas nuevas o actualizar su afinidad, guarda otra vez tu "
-                        "página de almas gemelas con Ctrl+S y elígela aquí.", GRIS, 13),
-                ft.Row([boton_azul("Abrir mis almas gemelas", ft.Icons.OPEN_IN_NEW, None,
-                                   url=config.URL_ALMAS),
-                        ft.Button("Importar la página guardada", icon=ft.Icons.UPLOAD_FILE,
+                parrafo("Las almas gemelas cambian con el tiempo. Para añadir las nuevas y "
+                        "actualizar su afinidad, vuelve a leerlas de FilmAffinity.", GRIS, 13),
+                ft.Row([boton_azul("Actualizar desde FilmAffinity", ft.Icons.LOGIN,
+                                   actualizar_almas),
+                        ft.Button("Importar una página guardada", icon=ft.Icons.UPLOAD_FILE,
                                   on_click=importar_almas)], spacing=12, wrap=True),
                 aviso_almas,
+                ft.Switch(label="Poner también en FilmAffinity los votos que hagas aquí",
+                          value=config.leer("votar_en_fa", "si") != "no",
+                          on_change=lambda e: config.guardar(
+                              "votar_en_fa", "si" if e.control.value else "no"),
+                          active_color=AZUL,
+                          label_text_style=ft.TextStyle(size=14, color=TEXTO)),
             ], spacing=8), "FilmAffinity"),
-            panel(ft.Column([
+            panel(ft.Column(([
+                parrafo("Cine Joyas ya trae su propia clave de TMDb. Pon aquí otra solo si "
+                        "quieres usar la tuya.", GRIS, 13)] if config.clave_tmdb_incluida()
+                else []) + [
                 ft.Row([tmdb, enlace("Conseguir una clave gratis", url=config.URL_CLAVE_TMDB)],
                        spacing=12, wrap=True),
-            ]), "TMDb"),
+            ], spacing=8), "TMDb"),
             panel(ft.Column([
                 parrafo("Para recomendarte qué ver de tu biblioteca. La clave se crea en "
                         "Jellyfin: Panel de control > Claves de API > +.", GRIS, 13),
@@ -1559,33 +3187,121 @@ def main(page: ft.Page):
         on_blur=lambda e: estado.update(escribiendo=False))
 
     def al_pulsar_tecla(e: ft.KeyboardEvent):
-        # Con una ficha abierta y la barra de nota visible:
-        # flechas = medio punto, Intro = guardar. No interfiere con el buscador.
-        activa = estado.get("nota_activa")
-        if not activa or estado["escribiendo"]:
+        # Alt + flecha izquierda: atrás, como en un navegador
+        if e.alt and e.key == "Arrow Left" and estado["actual"]:
+            volver()
             return
-        if e.key == "Arrow Left":
-            activa["mover"](-1 if e.shift else -0.5)
-        elif e.key == "Arrow Right":
-            activa["mover"](1 if e.shift else 0.5)
-        elif e.key in ("Enter", "Numpad Enter"):
-            activa["guardar"]()
+        # En la galería: flechas para pasar las imágenes, Esc para volver
+        if (estado["actual"] and estado["actual"][0] == abrir_galeria
+                and estado.get("galeria") and not estado["escribiendo"]):
+            if e.key == "Arrow Left":
+                estado["galeria"]["mover"](-1)
+            elif e.key == "Arrow Right":
+                estado["galeria"]["mover"](1)
+            elif e.key == "Escape":
+                volver()
+            return
+        # Desplazamiento vertical con el teclado (listas y fichas). No toca el buscador.
+        if estado["escribiendo"] or e.alt or e.ctrl:
+            return
+        pagina = max(200, (estado.get("alto_vista") or 600) - 80)
+        pasos = {"Arrow Down": 90, "Arrow Up": -90,
+                 "Page Down": pagina, "Page Up": -pagina, " ": pagina}
+        if e.key in pasos:
+            desplazar(delta=pasos[e.key] * (-1 if e.key == " " and e.shift else 1))
+        elif e.key == "Home":
+            desplazar(offset=0)
+        elif e.key == "End":
+            desplazar(offset=-1)
+
+    def desplazar(delta=None, offset=None):
+        """Mueve la lista; al acercarse al final, al_desplazar añade la siguiente tanda,
+        así que el scroll infinito también funciona con el teclado."""
+        try:
+            if offset is not None:
+                page.run_task(lista.scroll_to, offset=offset, duration=250)
+            else:
+                page.run_task(lista.scroll_to, delta=delta, duration=120)
+        except Exception:
+            pass
 
     page.on_keyboard_event = al_pulsar_tecla
+
+    # ---------- al cerrar la ventana ----------
+
+    def salir(seguir):
+        """Cierra la ventana. Con seguir, el gestor sigue trabajando y pone su icono junto
+        al reloj; si no, se detiene. En los dos casos este proceso termina del todo."""
+        try:
+            segundo_plano.orden("sin_ventana" if seguir else "parar")
+        except Exception:
+            pass
+        # Los hilos que quedasen (lecturas de la salida del gestor, TMDb...) no deben
+        # dejar el proceso vivo sin ventana; esto es solo por si la ventana no contesta
+        threading.Timer(6, lambda: os._exit(0)).start()
+
+        async def cerrar():
+            # destroy() es asíncrono en Flet 1.x: hay que esperarlo, o la ventana se queda
+            # en blanco cuando este proceso termina
+            try:
+                page.window.prevent_close = False
+                page.update()
+                await page.window.destroy()
+            finally:
+                os._exit(0)
+        page.run_task(cerrar)
+
+    def al_cerrar_ventana(e):
+        if e.type != ft.WindowEventType.CLOSE:
+            return
+        if not segundo_plano.en_marcha():
+            salir(False)
+            return
+        preferencia = config.leer("al_cerrar", "preguntar")
+        if preferencia in ("seguir", "cerrar"):
+            salir(preferencia == "seguir")
+            return
+        recordar = ft.Checkbox(label="Recordar mi elección (se cambia en Ajustes)",
+                               value=False, label_style=ft.TextStyle(size=13))
+
+        def elegir(seguir):
+            if recordar.value:
+                config.guardar("al_cerrar", "seguir" if seguir else "cerrar")
+            page.pop_dialog()
+            salir(seguir)
+
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text("¿Seguir actualizando en segundo plano?", size=18,
+                          weight=ft.FontWeight.BOLD),
+            content=ft.Column([
+                ft.Text("Cine Joyas puede seguir recopilando información con la ventana "
+                        "cerrada. Verás su icono junto a la fecha y la hora; desde él puedes "
+                        "volver a abrirla o detenerlo del todo.", size=14, color=TEXTO),
+                recordar], tight=True, spacing=14, width=420),
+            actions=[ft.TextButton("Cerrar del todo", on_click=lambda e: elegir(False)),
+                     ft.FilledButton("Seguir en segundo plano", on_click=lambda e: elegir(True)),
+                     ft.TextButton("Cancelar", on_click=lambda e: page.pop_dialog())],
+            actions_alignment=ft.MainAxisAlignment.END))
+
+    page.window.prevent_close = True
+    page.on_close = lambda e: estado.update(cerrada=True)
+    page.window.on_event = al_cerrar_ventana
 
     barra = ft.Container(
         bgcolor=BARRA, padding=ft.Padding(20, 12, 20, 12),
         content=ft.Row([
-            ft.Text("Cine Joyas", size=24, weight=ft.FontWeight.BOLD, color="#ffffff"),
-            ft.Row([sync_boton, drive_boton, ajustes_boton, sync_texto], spacing=6,
-                   expand=True),
+            ft.Row([atras, ft.Text("Cine Joyas", size=24, weight=ft.FontWeight.BOLD,
+                                   color="#ffffff")], spacing=4, tight=True),
+            ft.Row([sync_boton, drive_boton, ajustes_boton, sync_estado], spacing=6,
+                   expand=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             buscador,
         ], spacing=24, alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             vertical_alignment=ft.CrossAxisAlignment.CENTER))
     pestanas = ft.Container(bgcolor=PESTANAS, padding=ft.Padding(12, 0, 12, 0),
                             content=botones)
     cabecera = ft.Column([
-        barra, pestanas, barra_filtros,
+        barra, pestanas, afinando, aviso_version, barra_filtros,
         ft.Container(content=subtitulo, padding=ft.Padding(20, 8, 20, 0)),
     ], spacing=0, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
@@ -1604,8 +3320,9 @@ def main(page: ft.Page):
         page.controls[0].content.controls[1] = lista
         pantalla_inicial()
 
-    page.run_thread(cargar)
+    en_hilo(cargar)
 
 
 if __name__ == "__main__":
+    os.chdir(CARPETA)
     ft.run(main)

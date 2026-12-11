@@ -15,8 +15,32 @@ import sqlite3
 import sys
 from pathlib import Path
 
+VERSION = "1.0.0"
+
+# Carpeta de la aplicación: la del ejecutable si va empaquetada; si no, la de este archivo.
+# Todas las rutas (datos/, .env, traducciones.csv...) son relativas a ella.
+CONGELADA = getattr(sys, "frozen", False)
+CARPETA_APP = (Path(sys.executable).parent if CONGELADA
+               else Path(__file__).resolve().parent)
+
 RUTA_BD = Path("datos") / "cine.db"
 RUTA_ENV = Path(".env")
+
+# Cuando la ventana lanza el gestor, le pide que escriba lo que hace en este archivo
+# (así funciona igual con Python que con el ejecutable empaquetado, que no tiene consola).
+SALIDA = os.environ.get("CINE_JOYAS_SALIDA")
+if SALIDA and not getattr(sys, "_cine_joyas_salida", False):
+    sys.stdout = sys.stderr = open(SALIDA, "a", encoding="utf-8", errors="replace",
+                                   buffering=1)
+    sys._cine_joyas_salida = True
+
+
+def comando(script, *argumentos):
+    """Orden para lanzar uno de los scripts (gestor_descargas, wikidata...) como proceso
+    aparte: con Python, «python -u script.py»; empaquetada, el propio ejecutable."""
+    if CONGELADA:
+        return [sys.executable, "--script", script, *argumentos]
+    return [sys.executable, "-u", str(CARPETA_APP / f"{script}.py"), *argumentos]
 
 URL_ALMAS = "https://www.filmaffinity.com/es/soulmates.php"
 URL_CLAVE_TMDB = "https://www.themoviedb.org/settings/api"
@@ -185,6 +209,34 @@ def guardar_almas(almas, ruta=RUTA_BD):
         bd.close()
 
 
+# ---------- clave de TMDb ----------
+
+def clave_tmdb_incluida():
+    """La clave que construir.ps1 mete dentro del ejecutable (clave_incluida.py, que nunca
+    se sube a GitHub). Con Python normal no existe y cada cual usa la suya."""
+    try:
+        import clave_incluida
+        return (clave_incluida.TMDB_TOKEN or "").strip() or None
+    except ImportError:
+        return None
+
+
+def google_incluida():
+    """La app de Google para la copia en Drive que construir.ps1 mete en el ejecutable."""
+    try:
+        import clave_incluida
+        ident = (getattr(clave_incluida, "GOOGLE_CLIENT_ID", "") or "").strip()
+        return (ident, (getattr(clave_incluida, "GOOGLE_CLIENT_SECRET", "") or "").strip()) \
+            if ident else None
+    except ImportError:
+        return None
+
+
+def token_tmdb():
+    """La clave de TMDb: la de Ajustes (.env) si se ha puesto una; si no, la incluida."""
+    return (leer_env().get("TMDB_TOKEN") or "").strip() or clave_tmdb_incluida()
+
+
 # ---------- archivo .env (claves) ----------
 
 def leer_env():
@@ -239,3 +291,12 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def argumentos_navegador():
+    """Los mismos ajustes para todas las ventanitas de FilmAffinity (votar y conectar):
+    si dos usan la misma carpeta del navegador con ajustes distintos, la segunda se
+    queda «sin responder». Además, sin esto una ventana oculta va a cámara lenta."""
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+        "--disable-background-timer-throttling --disable-renderer-backgrounding "
+        "--disable-backgrounding-occluded-windows")

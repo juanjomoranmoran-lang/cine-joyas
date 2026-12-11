@@ -1,0 +1,42 @@
+"""
+Cine Joyas: punto de entrada.
+
+    python cine_joyas.py                          -> abre la ventana
+    python cine_joyas.py --script gestor_descargas -> lanza un script (lo usa la propia
+                                                      aplicación cuando va empaquetada)
+
+Es también el programa que se empaqueta en «Cine Joyas.exe» (ver construir.ps1).
+"""
+import os
+import runpy
+import sys
+
+# Scripts que la aplicación puede lanzar como proceso aparte (construir.ps1 se los
+# indica al empaquetador con --hidden-import, para que vayan dentro del ejecutable).
+SCRIPTS = ("gestor_descargas", "wikidata", "completar_tmdb", "completar_creditos",
+           "completar_colecciones", "relaciones_wikidata", "jellyfin", "nube", "config",
+           "conectar_fa", "estrenos", "votar_fa")
+
+
+def main():
+    import config
+    os.chdir(config.CARPETA_APP)
+
+    if len(sys.argv) > 2 and sys.argv[1] == "--script":
+        nombre = sys.argv[2]
+        if nombre not in SCRIPTS:
+            raise SystemExit(f"No conozco el script «{nombre}».")
+        if sys.stdout is None:              # empaquetada y sin archivo de salida
+            sys.stdout = sys.stderr = open(os.devnull, "w")
+        sys.argv = [f"{nombre}.py", *sys.argv[3:]]
+        runpy.run_module(nombre, run_name="__main__", alter_sys=True)
+        return
+
+    import flet as ft
+    import ventana
+    ft.run(ventana.main)
+
+
+if __name__ == "__main__":
+    main()
+
