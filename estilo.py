@@ -282,6 +282,104 @@ def rasgos_visuales(v):
     return salida
 
 
+# Looks con nombre (etalonaje): se reconocen por la luz y el reparto de tonos
+LOOKS = ["teal & orange", "noir de alto contraste", "blanco y negro suave", "sepia y ámbar",
+         "verdoso", "neón nocturno", "frío y desaturado", "pastel luminoso",
+         "tecnicolor", "penumbra cálida", "azul nocturno", "ámbar intenso"]
+
+
+def looks(v):
+    """El etalonaje de una película en palabras («teal & orange», «sepia y ámbar»...).
+    v: su huella visual. Lista, del más claro al menos claro (puede estar vacía)."""
+    bn, sat, brillo, contraste, calidez, tonos, z = v
+    zsat, zbri, zcon, zcal = z
+    if bn:
+        if zcon > 0.6:
+            return ["noir de alto contraste"]
+        if zcon < -0.5:
+            return ["blanco y negro suave"]
+        return []
+    t = defaultdict(float)
+    for i, x in enumerate(tonos):
+        t[TONOS_NOMBRE[i]] += x
+    calidos = t["rojos"] + t["naranjas"] + t["ocres"] + t["amarillos"]
+    frios = t["turquesas"] + t["azules"]
+    salida = []
+    if frios > 0.2 and t["naranjas"] + t["ocres"] > 0.25 and zsat > -0.3:
+        salida.append("teal & orange")
+    if zsat > 0.6 and zbri < -0.4 and t["magentas"] + t["violetas"] + t["rosas"] + \
+            t["azules"] > 0.45:
+        salida.append("neón nocturno")
+    if t["verdes"] > 0.25 and t["verdes"] + t["turquesas"] > 0.55 and zsat < 0.3:
+        salida.append("verdoso")
+    if zcal > 0.8 and zsat < -0.3 and calidos > 0.6:
+        salida.append("sepia y ámbar")
+    elif zcal > 0.5 and zbri < -0.6:
+        salida.append("penumbra cálida")
+    if zcal < -0.5 and zsat < -0.5:
+        salida.append("frío y desaturado")
+    elif frios > 0.5 and zbri < -0.5:
+        salida.append("azul nocturno")
+    if zbri > 0.8 and -0.8 < zsat < 0.6 and zcon < 0.3:
+        salida.append("pastel luminoso")
+    if zcal > 1.5 and zsat > 1.0:
+        salida.append("ámbar intenso")
+    elif zsat > 1.0 and zbri > 0.0:
+        salida.append("tecnicolor")
+    return salida
+
+
+def looks_de(rec, pid):
+    v = _datos(rec)["visual"].get(pid)
+    return looks(v) if v else []
+
+
+def gusto_por_look(rec):
+    """{look: (desviación sobre tu media, cuántas has visto así)}, para los looks de los
+    que has visto al menos 8."""
+    d = _datos(rec)
+    notas = [n for p, (n, _) in rec.votos.items() if p in d["visual"]]
+    if len(notas) < 30:
+        return {}
+    media = sum(notas) / len(notas)
+    suma, cuenta = defaultdict(float), defaultdict(int)
+    for p, (n, _) in rec.votos.items():
+        v = d["visual"].get(p)
+        if v:
+            for l in looks(v):
+                suma[l] += n - media
+                cuenta[l] += 1
+    return {l: (suma[l] / (cuenta[l] + SUAVIZADO_LOOK), cuenta[l])
+            for l in suma if cuenta[l] >= 8}
+
+
+SUAVIZADO_LOOK = 6
+
+
+def estanteria_look(rec, cuantas=14):
+    """«Por su look»: un etalonaje que te gusta (cambia cada día entre tus tres favoritos)
+    y tus recomendaciones sin ver que lo tienen. (look, [pid]) o None."""
+    import datetime
+    import recomendador as R
+    orden = [l for g, l in sorted(((g, l) for l, (g, n) in gusto_por_look(rec).items()),
+                                  reverse=True)]
+    if not orden:
+        return None
+    d = _datos(rec)
+    if getattr(rec, "_cand_look", None) is None:
+        rec._cand_look = [r["id"] for r in rec.recomendar(R.opciones_vacias(), cuantas=2500)]
+    posibles = []
+    for look in orden:
+        pids = [p for p in rec._cand_look if p in d["visual"] and look in looks(d["visual"][p])]
+        if len(pids) >= 4:
+            posibles.append((look, pids[:cuantas]))
+        if len(posibles) == 3:
+            break
+    if not posibles:
+        return None
+    return posibles[datetime.date.today().toordinal() % len(posibles)]
+
+
 def _sim_visual(va, vb):
     if va[0] != vb[0]:                       # blanco y negro frente a color
         return 0.08
@@ -479,7 +577,9 @@ def describir(rec, pid):
     orden = ["en blanco y negro", "en penumbra", "luminosa", "contrastada", "cálida", "fría",
              "saturada", "de color apagado"]
     lista = sorted(rasgos_visuales(v), key=lambda x: orden.index(x) if x in orden else 99)
-    return ", ".join(lista).capitalize() if lista else "Color y luz sin extremos"
+    texto = ", ".join(lista).capitalize() if lista else "Color y luz sin extremos"
+    nombres = looks(v)
+    return (f"Look: {', '.join(nombres)} · {texto}" if nombres else texto)
 
 
 # ---------- para el recomendador ----------

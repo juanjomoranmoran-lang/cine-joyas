@@ -15,6 +15,25 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.5.0", [
+        "Tu nivel de cinéfilo, del 1 al 300, con un título de cine que te asigna la app "
+        "según lo que más te gusta («Replicante Nexus-6 de la lluvia de Los Ángeles», "
+        "«Vigilante del Hotel Overlook»...) y un rango que sube con el nivel, de "
+        "«Figurante de Cinecittà» a «Ciudadano Kane». Con atributos y logros, en el "
+        "Diario y en Ajustes, donde puedes ponerte un alias.",
+        "«Te recordará a…» en cada ficha: películas parecidas en la historia, en la forma de "
+        "contar (narrador poco fiable, giro final, cuarta pared...), en la estética y en "
+        "quién las hizo, con el porqué.",
+        "Looks con nombre («teal & orange», «verdoso», «noir de alto contraste»...) en la "
+        "ficha y la estantería «Por su look» en Sugerencias.",
+        "Tus amigos de FilmAffinity: en cada ficha, cuáles la han visto y su nota, y «Lo que "
+        "más gusta a tus amigos» en Sugerencias.",
+        "Cine Joyas sin FilmAffinity: para quien no tiene cuenta. Eliges tus géneros, "
+        "votas películas conocidas de una cuadrícula y con 20 votos te recomienda a partir "
+        "de TMDb, con el porqué de cada una.",
+        "Aviso legal y atribuciones (con el logo de TMDB y JustWatch) en Ajustes > Acerca "
+        "de Cine Joyas y en la bienvenida.",
+    ]),
     ("1.4.0", [
         "Dónde verla: en cada ficha, las plataformas de España donde está, separadas en "
         "suscripción, gratis, alquiler y compra.",

@@ -95,7 +95,7 @@ $carpeta = "dist\Cine Joyas"
 if (-not (Test-Path "$carpeta\Cine Joyas.exe")) { throw "No encuentro $carpeta\Cine Joyas.exe" }
 
 # Archivos que van junto al ejecutable
-Copy-Item traducciones.csv, icono.ico, LEEME.txt, LICENSE $carpeta
+Copy-Item traducciones.csv, icono.ico, tmdb_logo.png, LEEME.txt, LICENSE $carpeta
 
 # Por si acaso: nada personal dentro del paquete
 foreach ($privado in @(".env", "datos", "cache", "almas.txt", "estado_gestor.json",

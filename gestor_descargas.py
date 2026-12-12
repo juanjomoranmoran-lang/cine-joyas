@@ -470,6 +470,16 @@ def una_pasada(bd, con):
         bd.commit()
         hizo_algo = True
 
+    # Tus amigos de FilmAffinity: sus votos, poco a poco (la primera vez, todos; después,
+    # una vez por semana, solo lo nuevo). Van aparte y no cambian tus recomendaciones.
+    import amigos
+    amigos.conectar().close()
+    for uid, nombre, completa, actualizada, pagina in amigos.pendientes(bd):
+        print(f"\n3b. Votos de tu amigo {nombre or uid}" + ("" if completa else
+              f" (desde la página {pagina})" if (pagina or 1) > 1 else " (todos)"))
+        amigos.descargar_amigo(con, bd, uid, completa, actualizada, primera=pagina or 1)
+        hizo_algo = True
+
     for tipo, fa_id, nombre in corrientes_pendientes(bd):
         print("\n4. Corriente:", end="")
         descargar_corriente(con, bd, tipo, fa_id, nombre)

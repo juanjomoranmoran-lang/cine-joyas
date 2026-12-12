@@ -5,7 +5,9 @@ gemelas y te propone joyas poco conocidas, clásicos, corrientes de culto, docum
 series y películas que merece la pena volver a ver. Pensado para el cine de videoclub, no
 para el último estreno de la plataforma de turno.
 
-> Proyecto personal, sin relación con FilmAffinity, TMDb ni Jellyfin.
+> Proyecto personal y sin ánimo de lucro. No está afiliado a FilmAffinity, TMDB, JustWatch
+> ni Jellyfin, ni cuenta con su aval. Cada persona usa su propia cuenta; sus datos se guardan
+> solo en su equipo (y, si lo activa, en su Google Drive). No redistribuye datos de FilmAffinity.
 
 <!-- Capturas: guárdalas en docs/capturas/ con estos nombres y se verán aquí -->
 ![Recomendaciones](docs/capturas/recomendaciones.png)
@@ -151,5 +153,7 @@ Construir la versión portable: `.\construir.ps1` (deja el zip en `dist\`).
 
 ## Licencia
 
-[MIT](LICENSE). Los datos de películas pertenecen a sus fuentes; este producto usa la API de
-TMDb, pero no está avalado ni certificado por TMDb.
+[MIT](LICENSE). Los datos de películas pertenecen a sus fuentes.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB. Los datos de
+«Dónde verla» son de JustWatch, a través de TMDB.

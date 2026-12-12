@@ -368,6 +368,8 @@ def leer_pedido(ruta):
         return 0, datos
     if datos.get("orden") == "conectar":        # «Conectar con FilmAffinity»
         return datos.get("turno", 0), "conectar"
+    if datos.get("orden") == "amigos":          # leer «Mis amigos»
+        return datos.get("turno", 0), "amigos"
     return datos.get("turno", 0), datos.get("votos", [])
 
 
@@ -718,9 +720,97 @@ def main():
         finally:
             ventana.hide()
 
+    def leer_amigos(turno):
+        """Lee «Mis amigos / usuarios favoritos» con la sesión, sin enseñar la ventanita.
+        Si no hay sesión, lo dice (la ventana propondrá «Conectar con FilmAffinity")."""
+        import amigos
+        def escribir(datos):
+            salida.write_text(json.dumps({"turno": turno, "fin": True, "amigos": datos},
+                                         ensure_ascii=False), encoding="utf-8")
+        try:
+            cargar(amigos.URL_AMIGOS, 40)
+            time.sleep(2)
+            if not js(JS_SESION, 15):
+                print("Amigos: sin sesión", flush=True)
+                return escribir({"sin_sesion": True})
+            html = js("document.documentElement.outerHTML", 30) or ""
+            paginas, lista = [html], amigos.leer_pagina_amigos(html, config.mi_usuario())
+            # Los amigos están dentro de cada grupo (myfriends2.php, que se abre pulsando
+            # el grupo): se abre cada uno, como lo haría una persona, con una pausa
+            grupos = js("Array.prototype.map.call(document.querySelectorAll("
+                        "'a[href*=\"myfriends2\"]'), function(a){ var i = a.querySelector("
+                        "'input[name=\"hd-group-id\"]'), n = a.querySelector('.g-name'), "
+                        "b = a.querySelector('.badge'); return [i ? i.value : '', "
+                        "n ? n.textContent.trim() : '', b ? b.textContent.trim() : '0']; })",
+                        15) or []
+            print(f"Amigos: grupos {grupos}", flush=True)
+            for i, (gid, gnombre, cuantos) in enumerate(grupos):
+                if not gid or cuantos in ("", "0"):
+                    continue
+                time.sleep(PAUSA_ENTRE_VOTOS)
+                if i and "myfriends.php" not in (abierta.get("url") or ""):
+                    cargar(amigos.URL_AMIGOS, 40)
+                    time.sleep(2)
+                abierta["url"] = None
+                cargada.clear()
+                js("window.__cjVieja = 1; document.querySelectorAll("
+                   "'a[href*=\"myfriends2\"]')[%d].click(); 1" % i, 10)
+                fin = time.time() + 40
+                while time.time() < fin:
+                    time.sleep(1)
+                    try:
+                        if js("typeof window.__cjVieja === 'undefined' && "
+                              "document.readyState === 'complete'", 5):
+                            break
+                    except Colgada:
+                        pass
+                time.sleep(2)
+                otra = js("document.documentElement.outerHTML", 30) or ""
+                paginas.append(otra)
+                ya = {a[0] for a in lista}
+                nuevos = [(u, n, k, g or gnombre) for u, n, k, g in
+                          amigos.leer_pagina_amigos(otra, config.mi_usuario())
+                          if u not in ya]
+                print(f"Amigos: grupo «{gnombre}»: {len(nuevos)}", flush=True)
+                lista += nuevos
+                for url in amigos.paginas_amigos(otra)[:10]:
+                    time.sleep(PAUSA_ENTRE_VOTOS)
+                    cargar(url, 40)
+                    mas = js("document.documentElement.outerHTML", 30) or ""
+                    paginas.append(mas)
+                    ya = {a[0] for a in lista}
+                    lista += [(u, n, k, g or gnombre) for u, n, k, g in
+                              amigos.leer_pagina_amigos(mas, config.mi_usuario())
+                              if u not in ya]
+            for url in amigos.paginas_amigos(html)[:10]:
+                time.sleep(PAUSA_ENTRE_VOTOS)
+                cargar(url, 40)
+                otra = js("document.documentElement.outerHTML", 30) or ""
+                paginas.append(otra)
+                ya = {a[0] for a in lista}
+                lista += [a for a in amigos.leer_pagina_amigos(otra, config.mi_usuario())
+                          if a[0] not in ya]
+            # La página tal cual, por si hay que mirar cómo la enseña FilmAffinity
+            (CARPETA_NAVEGADOR.parent / "amigos_fa.html").write_text(
+                "\n<!-- página -->\n".join(paginas), encoding="utf-8")
+            print(f"Amigos: {len(lista)}", flush=True)
+            escribir({"lista": lista})
+        except Colgada:
+            escribir({"error": "la página de FilmAffinity no contesta"})
+        except Exception as error:
+            print(f"Amigos: {error!r}", flush=True)
+            escribir({"error": str(error)})
+        finally:
+            try:
+                ventana.load_url("about:blank")
+            except Exception:
+                pass
+
     def atender(turno, votos):
         if votos == "conectar":
             return conectar(turno)
+        if votos == "amigos":
+            return leer_amigos(turno)
         resultado = {}
 
         def escribir(fin):
@@ -757,7 +847,7 @@ def main():
                 time.sleep(0.25)        # leer un archivo pequeño: no cuesta nada
                 nuevo, mas = leer_pedido(entrada)
                 if nuevo is not None and nuevo != ultimo and mas:
-                    print(f"Turno {nuevo}: " + ("conectar" if mas == "conectar"
+                    print(f"Turno {nuevo}: " + (mas if isinstance(mas, str)
                                                 else f"{len(mas)} votos"), flush=True)
                     ultimo, desde = nuevo, time.time()
                     atender(nuevo, mas)

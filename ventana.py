@@ -33,6 +33,10 @@ import mi_diario
 import donde_ver
 import listas
 import retos
+import amigos
+import nivel as nivel_rpg
+import recordar
+import sin_fa
 from progreso import PASOS, Progreso
 
 from recomendador import Recomendador, opciones_vacias, nota_corta, fecha_larga, sin_acentos
@@ -80,6 +84,27 @@ CARPETA = config.CARPETA_APP
 MESES_CORTOS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 POR_TANDA = 20           # recomendaciones que se añaden cada vez que llegas al final
 TOPE_LISTA = 1000
+
+
+AVISO_LEGAL = (
+    "Cine Joyas es un proyecto personal y sin ánimo de lucro. No está afiliado a "
+    "FilmAffinity ni cuenta con su aval. Usa tu propia cuenta: tus datos se guardan solo en "
+    "tu equipo y, si lo activas, en tu Google Drive. No redistribuye datos de FilmAffinity.")
+ATRIBUCION_TMDB = ("This product uses the TMDB API but is not endorsed or certified by "
+                   "TMDB. Datos de películas, imágenes y palabras clave: The Movie Database "
+                   "(TMDB).")
+ATRIBUCION_JUSTWATCH = "Dónde verla: datos de JustWatch, a través de TMDB."
+
+
+def logo_tmdb(alto=12):
+    """El logo oficial de TMDB (sin modificar, discreto), para la atribución."""
+    try:
+        # El logo largo oficial (themoviedb.org/about/logos-attribution), tal cual
+        png = (Path(CARPETA) / "tmdb_logo.png").read_bytes()
+        return ft.Image(src=png, height=alto, fit=ft.BoxFit.CONTAIN,
+                        semantics_label="The Movie Database (TMDB)")
+    except OSError:
+        return ft.Text("TMDB", size=12, weight=ft.FontWeight.BOLD, color="#0d253f")
 
 
 def nota_es(valor):
@@ -909,6 +934,10 @@ def main(page: ft.Page):
             partes = [{**p, "pie": pie_de(p, p.get("relacion"))} for p in grupo["peliculas"]]
             bloques.append(panel(tira(partes), grupo["nombre"]))
 
+        bloques.append(bloque_te_recordara(pid))
+        hueco_amigos = bloque_amigos(pid)
+        if hueco_amigos:
+            bloques.append(hueco_amigos)
         bloques.append(bloque_donde_ver(fa_id=pid))
 
         if f["palabras"]:
@@ -1015,10 +1044,15 @@ def main(page: ft.Page):
         if d.get("nota") and d.get("votos"):
             izquierda.append(caja_nota(float(d["nota"]), f"TMDb · {miles(d['votos'])} votos",
                                        grande=True))
+        if sin_fa.activo():
+            izquierda.append(ft.Text("Tu nota", size=13, color=ETIQUETA,
+                                     weight=ft.FontWeight.BOLD))
+            izquierda.append(votos_rapidos(tmdb_id))
         izquierda.append(interesa_tmdb(-tmdb_id))
         izquierda.append(control_listas(-tmdb_id))
-        izquierda.append(ft.Text("Aún no está en tu base de datos: estos son los datos de TMDb.",
-                                 size=12, color=GRIS))
+        if not sin_fa.activo():
+            izquierda.append(ft.Text("Aún no está en tu base de datos: estos son los datos "
+                                     "de TMDb.", size=12, color=GRIS))
         campos = [c for c in (
             campo("Título original", d.get("original") if d.get("original") != d.get("titulo")
                   else None),
@@ -2785,6 +2819,7 @@ def main(page: ft.Page):
         ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER))
 
         if periodo[1][:4] == str(date.today().year):
+            lista.controls.append(tarjeta_nivel(rec))
             avisar_retos(rec)
             lista.controls.append(bloque_tus_retos(rec))
         if not res["total"]:
@@ -3011,6 +3046,459 @@ def main(page: ft.Page):
         contar()
         return ft.Column([ft.Row(casillas, wrap=True, spacing=4, run_spacing=0), aviso],
                          spacing=6)
+
+    # ---------- modo sin FilmAffinity (sin_fa.py) ----------
+
+    def votos_rapidos(tmdb_id, al_votar=None, tamano=26):
+        """Fila de notas 1-10 (y «No la he visto») para el modo sin FilmAffinity."""
+        fila = ft.Row(spacing=4, wrap=True, run_spacing=4)
+
+        def pintar():
+            actual = sin_fa.nota_de(tmdb_id)
+            fila.controls = [ft.Container(
+                ft.Text(str(n), size=12, color="#ffffff" if actual == n else CAJA_TUYA,
+                        weight=ft.FontWeight.BOLD),
+                width=tamano, height=tamano, alignment=ft.Alignment.CENTER, border_radius=4,
+                bgcolor=CAJA_TUYA if actual == n else PANEL,
+                border=ft.Border.all(1, CAJA_TUYA), ink=True,
+                on_click=lambda e, n=n: elegir(n)) for n in range(1, 11)]
+
+        def elegir(n):
+            sin_fa.votar(tmdb_id, None if sin_fa.nota_de(tmdb_id) == n else n)
+            pintar()
+            fila.update()
+            if al_votar:
+                al_votar(n)
+        pintar()
+        return fila
+
+    def barra_sin_fa(activa):
+        piezas = []
+        for clave, texto, funcion in (("para_ti", "Para ti", abrir_para_ti),
+                                      ("votar", "Votar más películas", abrir_votar_sin_fa),
+                                      ("mis_votos", "Tus votos", abrir_mis_votos_sin_fa)):
+            if clave == activa:
+                piezas.append(ft.Text(texto, size=15, color=TEXTO, weight=ft.FontWeight.BOLD))
+            else:
+                piezas.append(enlace(texto, lambda e, f=funcion: mostrar_sin_fa(f), tamano=15))
+        return ft.Row(piezas, spacing=22)
+
+    def mostrar_sin_fa(funcion, *args):
+        estado["pila"].clear()
+        estado["posiciones"] = []
+        estado["actual"] = (funcion, args)
+        pintar_atras()
+        funcion(*args)
+
+    def entrar_sin_fa():
+        """La aplicación para quien no usa FilmAffinity: sin pestañas ni gestor."""
+        estado["modo"] = "sin_fa"
+        for control in (pestanas, barra_filtros, buscador, sync_boton):
+            control.visible = False
+        if estado["rec"] is None:
+            estado["rec"] = Recomendador()
+        if sin_fa.resumen()["listo"]:
+            mostrar_sin_fa(abrir_para_ti)
+        elif not config.leer("sf_generos"):
+            mostrar_sin_fa(abrir_inicio_sin_fa)
+        else:
+            mostrar_sin_fa(abrir_votar_sin_fa)
+
+    def abrir_inicio_sin_fa():
+        """Primer paso sin FilmAffinity: qué te gusta."""
+        elegidos = set(json.loads(config.leer("sf_generos") or "[]"))
+        casillas = [ft.Container(width=170, content=ft.Checkbox(
+            label=nombre, value=gid in elegidos, label_style=ft.TextStyle(size=13),
+            on_change=lambda e, g=gid: (elegidos.add(g) if e.control.value
+                                        else elegidos.discard(g))))
+            for gid, nombre in sin_fa.GENEROS.items()]
+
+        def seguir():
+            config.guardar("sf_generos", json.dumps(sorted(elegidos)))
+            mostrar_sin_fa(abrir_votar_sin_fa)
+        pintar_vista([
+            ft.Text("Empezar sin FilmAffinity", size=26, weight=ft.FontWeight.BOLD,
+                    color=TEXTO),
+            panel(ft.Column([
+                parrafo("Para recomendarte cine necesito conocerte un poco. Primero, marca "
+                        "los géneros que más te gustan (los que quieras). Después votarás "
+                        "algunas películas conocidas que hayas visto: con unas 20 ya puedo "
+                        "recomendarte.", GRIS, 14),
+                ft.Row(casillas, wrap=True, spacing=4, run_spacing=0),
+                ft.Row([boton_azul("Siguiente", ft.Icons.ARROW_FORWARD, seguir),
+                        enlace("Volver a la bienvenida", lambda e: (
+                            sin_fa.activar(False), pantalla_inicial()))], spacing=16),
+            ], spacing=12), "¿Qué cine te gusta?"),
+            parrafo("Tus votos se guardan solo en tu equipo (y en tu Google Drive, si lo "
+                    "activas en Ajustes). Si más adelante quieres usar tu cuenta de "
+                    "FilmAffinity, se puede activar en Ajustes.", GRIS, 12),
+        ])
+
+    def abrir_votar_sin_fa(pagina=0):
+        """La cuadrícula: películas conocidas de todas las épocas para votar."""
+        contador = ft.Text("", size=14, color=TEXTO)
+        ver = boton_azul("Ver mis recomendaciones", ft.Icons.MOVIE,
+                         lambda: mostrar_sin_fa(abrir_para_ti))
+        rejilla = ft.Row(wrap=True, spacing=14, run_spacing=18)
+
+        def contar(_=None):
+            r = sin_fa.resumen()
+            contador.value = (f"Llevas {r['votos']} votos." + (
+                f" Con {r['faltan']} más ya te recomiendo." if not r["listo"] else
+                " Ya puedo recomendarte; cuantas más votes, mejor."))
+            ver.disabled = not r["listo"]
+            try:
+                contador.update()
+                ver.update()
+            except Exception:
+                pass
+
+        def pieza(f):
+            caja = ft.Container(width=170)
+
+            def quitar():
+                sin_fa.no_vista(f["tmdb_id"])
+                caja.visible = False
+                caja.update()
+            caja.content = ft.Column([
+                ft.Container(poster(f["poster"], 170, 255), ink=True,
+                             on_click=lambda e: ir(abrir_ficha_tmdb, f["tmdb_id"])),
+                ft.Text(f["titulo"], size=13, color=AZUL, weight=ft.FontWeight.BOLD,
+                        max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
+                ft.Text(str(f["anio"] or ""), size=12, color=GRIS),
+                votos_rapidos(f["tmdb_id"], contar, tamano=30),
+                enlace("No la he visto", lambda e: quitar(), tamano=12)], spacing=4)
+            return caja
+
+        cargando = cargando_texto("Buscando películas conocidas...")
+        pintar_vista([
+            barra_sin_fa("votar"),
+            panel(ft.Column([
+                parrafo("Vota las que hayas visto, del 1 al 10. Las que no hayas visto, "
+                        "sáltalas o pulsa «No la he visto».", GRIS, 14),
+                ft.Row([contador, ver], spacing=20, wrap=True)], spacing=8),
+                "Cuéntame qué has visto"),
+            rejilla, cargando,
+            ft.Row([boton_azul("Más películas", ft.Icons.REFRESH,
+                               lambda: mostrar_sin_fa(abrir_votar_sin_fa, pagina + 1))]),
+        ])
+        contar()
+
+        def tarea():
+            generos = json.loads(config.leer("sf_generos") or "[]")
+            try:
+                pelis = sin_fa.para_votar(pagina, generos, cuantas=30)
+            except Exception as error:
+                pelis = []
+                cargando.value = f"No he podido traer películas de TMDb ({error})."
+            rejilla.controls = [pieza(f) for f in pelis]
+            if pelis:
+                cargando.visible = False
+            page.update()
+        en_hilo(tarea)
+
+    def tarjeta_sin_fa(f, al_quitar=None):
+        caja = ft.Container(bgcolor=PANEL, padding=12, border=ft.Border.all(1, LINEA),
+                            ink=True, on_click=lambda e: ir(abrir_ficha_tmdb, f["tmdb_id"]))
+
+        def fuera(marca):
+            estado["rec"].marcar(-f["tmdb_id"], marca)
+            if marca != "interesa":
+                caja.visible = False
+                caja.update()
+            else:
+                avisar_barra(f"«{f['titulo']}» está en «Me interesan».")
+        caja.content = ft.Row([
+            poster(f["poster"], 90, 135),
+            ft.Column([
+                ft.Text(f["titulo"], size=17, weight=ft.FontWeight.BOLD, color=AZUL),
+                ft.Text(" · ".join(str(x) for x in (f["anio"], ", ".join(
+                    g for g in f["generos"] if g)) if x), size=13, color=GRIS),
+                ft.Text(f.get("motivo") or "", size=12, color=GRIS, italic=True),
+                ft.Text(f.get("sinopsis") or "", size=12, color=TEXTO, max_lines=2,
+                        overflow=ft.TextOverflow.ELLIPSIS),
+                ft.Row([ft.Text("¿La has visto?", size=12, color=ETIQUETA),
+                        votos_rapidos(f["tmdb_id"], lambda n: (
+                            setattr(caja, "visible", False), caja.update()))],
+                       spacing=8, wrap=True),
+                ft.Row([boton_me_interesa(lambda: fuera("interesa")),
+                        enlace("No me interesa", lambda e: fuera("descartar"))],
+                       spacing=12)], spacing=4, expand=True),
+            caja_nota(float(f["nota_tmdb"]) if f.get("nota_tmdb") else None,
+                      f"TMDb · {miles(f['votos_tmdb'] or 0)}"),
+        ], spacing=14, vertical_alignment=ft.CrossAxisAlignment.START)
+        return caja
+
+    def abrir_para_ti():
+        cabecera = ft.Text("", size=13, color=GRIS, italic=True)
+        cuerpo = ft.Column([cargando_texto("Preparando tus recomendaciones...")], spacing=12)
+        pintar_vista([barra_sin_fa("para_ti"), cabecera, cuerpo])
+
+        def tarea():
+            generos = json.loads(config.leer("sf_generos") or "[]")
+            r = sin_fa.resumen()
+            try:
+                pelis = sin_fa.recomendar(150, generos)
+            except Exception as error:
+                cuerpo.controls = [parrafo(f"No he podido preparar tus recomendaciones "
+                                           f"({error}).", GRIS, 14)]
+                page.update()
+                return
+            cabecera.value = (f"Según tus {r['votos']} votos · vota más para afinarlas"
+                              if pelis else "")
+            cuerpo.controls = [tarjeta_sin_fa(f) for f in pelis[:40]] or [parrafo(
+                "Aún no tengo con qué recomendarte: vota algunas películas que te hayan "
+                "gustado.", GRIS, 14)]
+            restantes = pelis[40:]
+
+            def mas():
+                tanda, restantes[:] = restantes[:20], restantes[20:]
+                return [tarjeta_sin_fa(f) for f in tanda]
+            estado["mas"] = [mas] if restantes else []
+            page.update()
+        en_hilo(tarea)
+
+    def abrir_mis_votos_sin_fa():
+        votos = sin_fa.mis_votos()
+        bd = sin_fa.conectar()
+        try:
+            fichas = {f["tmdb_id"]: f for f in sin_fa._fichas(bd, list(votos))}
+        finally:
+            bd.close()
+        orden = sorted(votos, key=lambda t: votos[t][1] or "", reverse=True)
+        filas = []
+        for t in orden:
+            f = fichas.get(t)
+            if not f:
+                continue
+            filas.append(ft.Container(bgcolor=PANEL, padding=8, border=ft.Border.all(1, LINEA),
+                                      ink=True, on_click=lambda e, t=t: ir(abrir_ficha_tmdb, t),
+                                      content=ft.Row([
+                poster(f["poster"], 46, 69),
+                ft.Column([ft.Text(f["titulo"], size=14, color=AZUL,
+                                   weight=ft.FontWeight.BOLD),
+                           ft.Text(str(f["anio"] or ""), size=12, color=GRIS)],
+                          spacing=2, expand=True),
+                votos_rapidos(t, tamano=24)], spacing=12)))
+        pintar_vista([barra_sin_fa("mis_votos"),
+                      ft.Text(f"{len(votos)} votos", size=13, color=GRIS), *filas])
+
+    # ---------- «Te recordará a…» (recordar.py) ----------
+
+    def bloque_te_recordara(pid):
+        """Parecidas en todo: historia, forma de contar, estética y autoría. Se calcula en
+        segundo plano (tarda alrededor de un segundo) y aparece cuando está."""
+        hueco = ft.Container()
+
+        def tarea():
+            rec = estado["rec"]
+            try:
+                parecidas = recordar.te_recordara(rec, pid, 12)
+            except Exception:
+                return
+            if not parecidas:
+                return
+            filas = []
+            for s_, otra, porque, _ in parecidas:
+                f = rec._fila(otra)
+                f["pie"] = pie_de(f)
+                f["ayuda"] = porque[:1].upper() + porque[1:] if porque else None
+                filas.append(f)
+            hueco.content = panel(ft.Column([
+                ft.Text("Parecidas en la historia, en la forma de contar, en la estética y "
+                        "en quién las hizo. Pasa el ratón por encima para ver el porqué.",
+                        size=13, color=GRIS),
+                tira(filas)], spacing=6), "Te recordará a…")
+            try:
+                hueco.update()
+            except Exception:
+                pass
+        en_hilo(tarea)
+        return hueco
+
+    # ---------- tu nivel de cinéfilo (nivel.py) ----------
+
+    def tarjeta_nivel(rec, con_alias=False):
+        """Tu ficha de personaje: nivel, título, atributos y logros."""
+        try:
+            d = nivel_rpg.calcular(rec)
+        except Exception as error:
+            return panel(parrafo(f"No he podido calcular tu nivel ({error}).", GRIS, 13),
+                         "Tu nivel de cinéfilo")
+        caja = ft.Column(spacing=10)
+        partes = []
+        if con_alias:
+            campo = ft.TextField(label="Tu alias", value=d["alias"], dense=True, width=260,
+                                 text_size=14, bgcolor=PANEL, border_color=LINEA,
+                                 hint_text="p. ej. Rockosturm")
+
+            def guardar_alias(e=None):
+                config.guardar(nivel_rpg.CLAVE_ALIAS, (campo.value or "").strip() or None)
+                nuevo = tarjeta_nivel(estado["rec"], con_alias=True)
+                caja.controls = nuevo.content.controls if hasattr(nuevo, "content") else []
+                avisar_barra("Alias guardado.")
+                page.update()
+            campo.on_submit = guardar_alias
+            campo.on_blur = guardar_alias
+            partes.append(campo)
+        siguiente = d["siguiente"]
+        if siguiente:
+            desde = max(x for x, _ in nivel_rpg.RANGOS if x <= d["nivel"])
+            fraccion = (d["nivel"] - desde) / (siguiente[0] - desde)
+            texto_sig = f"{siguiente[0] - d['nivel']} niveles para «{siguiente[1]}»"
+        else:
+            fraccion, texto_sig = 1, "Rango máximo"
+        partes += [
+            ft.Row([
+                ft.Container(ft.Column([
+                    ft.Text(str(d["nivel"]), size=34, weight=ft.FontWeight.BOLD,
+                            color="#ffffff"),
+                    ft.Text(f"de {d['maximo']}", size=11, color="#d6e2f2")],
+                    spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                    bgcolor=AZUL, border_radius=10, width=96, height=86,
+                    alignment=ft.Alignment.CENTER),
+                ft.Column([
+                    ft.Text(d["titulo"], size=19, weight=ft.FontWeight.BOLD, color=TEXTO),
+                    ft.Text(f"Rango: {d['rango']}", size=14, color=TEXTO),
+                    ft.Text(f"Por {d['guino']}." + (
+                        f" Lo has ganado con {', '.join(d['por'][:-1])} y {d['por'][-1]}."
+                        if len(d["por"]) > 1 else ""), size=13, color=GRIS, italic=True),
+                    ft.Row([ft.ProgressBar(value=fraccion, width=260, height=6,
+                                           border_radius=3, color=NARANJA, bgcolor=LINEA),
+                            ft.Text(texto_sig, size=12, color=GRIS)], spacing=10)],
+                    spacing=4, expand=True)],
+                spacing=16, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ]
+        filas_attr = []
+        for nombre_a, valor_a, detalle_a in d["atributos"]:
+            filas_attr.append(ft.Container(width=330, tooltip=detalle_a, content=ft.Row([
+                ft.Text(nombre_a, size=13, color=ETIQUETA, width=95,
+                        weight=ft.FontWeight.BOLD),
+                ft.ProgressBar(value=valor_a / 100, width=160, height=8, border_radius=4,
+                               color=AZUL, bgcolor=LINEA),
+                ft.Text(str(valor_a), size=13, color=TEXTO)], spacing=8)))
+        partes.append(ft.Row(filas_attr, wrap=True, spacing=18, run_spacing=6))
+        if d["logros"]:
+            partes.append(ft.Row([ft.Container(
+                ft.Text(l, size=12, color=TEXTO), padding=ft.Padding(10, 4, 10, 4),
+                border_radius=12, border=ft.Border.all(1, NARANJA)) for l in d["logros"]],
+                wrap=True, spacing=8, run_spacing=6))
+        partes.append(ft.Text(
+            f"{d['votos']:,} votos ({d['puntos']['cantidad']} puntos) y variedad "
+            f"({d['puntos']['variedad']} puntos). Con tus votos superas al "
+            f"{d['percentil_almas']} % de tus almas gemelas, que ya son de los que más "
+            "votan en FilmAffinity.".replace(",", "."), size=11, color=GRIS))
+        caja.controls = partes
+        return panel(caja, "Tu nivel de cinéfilo")
+
+    # ---------- amigos de FilmAffinity (amigos.py) ----------
+
+    def bloque_amigos(pid):
+        """«Tus amigos» en la ficha: quién la ha visto y su nota. Nada si no tienes amigos
+        leídos; sale de lo guardado, sin pedir nada a FilmAffinity."""
+        try:
+            todos = amigos.lista()
+        except Exception:
+            return None
+        if not todos:
+            return None
+        votos = amigos.votos_de(pid)
+        bajando = [a for a in todos if not a["completa"]]
+        filas = []
+        if votos:
+            piezas = []
+            for v in votos:
+                piezas.append(ft.Container(
+                    padding=ft.Padding(10, 4, 4, 4), border_radius=8,
+                    border=ft.Border.all(1, LINEA), bgcolor=PANEL,
+                    tooltip=f"La votó el {fecha_larga(v['fecha'])}" if v.get("fecha") else None,
+                    content=ft.Row([
+                        ft.Text(v["nombre"], size=13, color=TEXTO),
+                        ft.Container(ft.Text(str(v["nota"]), size=13, color="#ffffff",
+                                             weight=ft.FontWeight.BOLD),
+                                     bgcolor=CAJA_MEDIA, border_radius=6,
+                                     padding=ft.Padding(8, 2, 8, 2))],
+                        spacing=8, tight=True,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER)))
+            media = sum(v["nota"] for v in votos) / len(votos)
+            filas.append(ft.Text(
+                f"La han visto {len(votos)} de tus {len(todos)} amigos"
+                + (f" · su media, {nota_es(media)}" if len(votos) > 1 else ""),
+                size=13, color=GRIS))
+            filas.append(ft.Row(piezas, wrap=True, spacing=8, run_spacing=6))
+        else:
+            filas.append(ft.Text(f"Ninguno de tus {len(todos)} amigos la ha votado.",
+                                 size=13, color=GRIS))
+        if bajando:
+            filas.append(ft.Text(
+                "Aún estoy bajando los votos de " + ", ".join(
+                    amigos.nombre_visible(a) for a in bajando[:3])
+                + (" y otros" if len(bajando) > 3 else "") + ".",
+                size=11, color=GRIS, italic=True))
+        return panel(ft.Column(filas, spacing=8), "Tus amigos")
+
+    def panel_amigos():
+        """En Ajustes: tus amigos de FilmAffinity y «Volver a leer»."""
+        caja = ft.Column(spacing=8)
+        aviso = parrafo("", GRIS, 13)
+
+        def pintar():
+            todos = amigos.lista()
+            filas = []
+            if todos:
+                for a in todos:
+                    estado_a = (f"{a['votos']:,} votos".replace(",", ".") if a["completa"]
+                                else f"bajando sus votos ({a['votos']:,} hasta ahora)"
+                                .replace(",", "."))
+                    filas.append(ft.Row([
+                        ft.Text(amigos.nombre_visible(a), size=14, color=TEXTO, width=260),
+                        ft.Text(estado_a, size=13, color=GRIS)], spacing=12))
+            elif amigos.leida_alguna_vez():
+                filas.append(parrafo(
+                    "No tienes amigos en FilmAffinity. Se añaden allí, en «Mis amigos / "
+                    "usuarios favoritos», con su nombre de usuario; luego pulsa «Volver a "
+                    "leer».", GRIS, 13))
+            else:
+                filas.append(parrafo(
+                    "Lee tus amigos de FilmAffinity y en cada ficha verás cuáles la han visto "
+                    "y su nota. Sus votos se bajan poco a poco, sin prisa.", GRIS, 13))
+            filas.append(ft.Row([boton_azul("Volver a leer" if amigos.leida_alguna_vez()
+                                            else "Leer mis amigos", ft.Icons.GROUP,
+                                            leer), aviso], spacing=14, wrap=True))
+            caja.controls = filas
+            try:
+                caja.update()
+            except Exception:
+                pass
+
+        def leer():
+            aviso.value = "Leyendo tus amigos en FilmAffinity..."
+            aviso.update()
+
+            def tarea():
+                r = pedir_al_ayudante({"orden": "amigos"}, 240)
+                datos = (r or {}).get("amigos") or {}
+                if datos.get("sin_sesion"):
+                    aviso.value = ("Tu sesión de FilmAffinity no está iniciada: pulsa "
+                                   "«Conectar con FilmAffinity» (arriba) y vuelve a probar.")
+                elif "lista" in datos:
+                    amigos.guardar_amigos([tuple(a) for a in datos["lista"]])
+                    config.guardar("amigos_leidos", date.today().isoformat())
+                    n = len(datos["lista"])
+                    aviso.value = (f"{n} amigo{'s' if n != 1 else ''} leído"
+                                   f"{'s' if n != 1 else ''}. Sus votos irán llegando."
+                                   if n else "")
+                    pintar()
+                else:
+                    aviso.value = ("No he podido leer tus amigos" +
+                                   (f" ({datos['error']})." if datos.get("error") else "."))
+                try:
+                    aviso.update()
+                except Exception:
+                    pass
+            en_hilo(tarea)
+        pintar()
+        return caja
 
     # ---------- listas propias (listas.py) ----------
 
@@ -3523,6 +4011,38 @@ def main(page: ft.Page):
                 "sin pagar: RTVE Play, 3Cat, Plex, Rakuten TV con anuncios...",
                 gratis_para_ti))
             baraja.apartar(r["id"] for r in gratis_para_ti)
+
+        try:
+            por_look = estilo.estanteria_look(rec)
+        except Exception:
+            por_look = None
+        if por_look:
+            look, pids_look = por_look
+            filas_l = []
+            for pid_l in pids_look:
+                r = rec._fila(pid_l)
+                r["pie"] = pie_de(r)
+                filas_l.append(r)
+            lista.controls.append(estanteria(
+                f"Por su look: {look}", "Un etalonaje que te suele gustar, según tus notas, "
+                "y películas sin ver que lo tienen.", filas_l))
+            baraja.apartar(pids_look)
+
+        try:
+            de_amigos = amigos.les_gusta(rec, 14)
+        except Exception:
+            de_amigos = []
+        if de_amigos:
+            filas_a = []
+            for pid_a, media_a, quienes in de_amigos:
+                r = rec._fila(pid_a)
+                r["pie"] = pie_de(r, " · ".join(quienes[:2]) + (" y más" if len(quienes) > 2
+                                                                else ""))
+                filas_a.append(r)
+            lista.controls.append(estanteria(
+                "Lo que más gusta a tus amigos", "Películas que tus amigos de FilmAffinity "
+                "han votado con un 8 o más y tú aún no has visto.", filas_a))
+            baraja.apartar(pid_a for pid_a, _, _ in de_amigos)
 
         maratones = universos.maratones_para_ti(rec, 6)
         if maratones:
@@ -4067,6 +4587,9 @@ def main(page: ft.Page):
 
     def pantalla_inicial():
         """Decide qué enseñar al abrir: bienvenida, primera descarga o las recomendaciones."""
+        if sin_fa.activo():
+            entrar_sin_fa()
+            return
         if not config.mi_usuario():
             estado["modo"] = "bienvenida"
             novedades.marcar_vistas()        # primera vez: no hay nada «nuevo» que contar
@@ -4571,8 +5094,18 @@ def main(page: ft.Page):
                 ft.Row([enlace("Otras formas de empezar", ver_otras, tamano=13)]),
                 otras,
             ], spacing=10), "Empezar"),
+            panel(ft.Column([
+                parrafo("¿No tienes FilmAffinity, o prefieres no usarlo? Cine Joyas también "
+                        "funciona sin cuenta: me dices qué te gusta, votas algunas películas "
+                        "conocidas y te recomiendo a partir de ahí.", GRIS, 13),
+                ft.Row([boton_azul("Empezar sin FilmAffinity", ft.Icons.MOVIE_FILTER,
+                                   lambda: (sin_fa.activar(True), entrar_sin_fa()))])],
+                spacing=8), "Sin FilmAffinity"),
             ft.Row([enlace("Ajustes (Jellyfin, Google Drive, claves)",
                            lambda e: ir(abrir_ajustes))]),
+            parrafo(AVISO_LEGAL, GRIS, 11),
+            ft.Row([logo_tmdb(10), parrafo(ATRIBUCION_TMDB, GRIS, 11)], spacing=10,
+                   wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ])
 
     # ----- primera descarga -----
@@ -4991,6 +5524,21 @@ def main(page: ft.Page):
                         "y te avisa arriba. Tus datos no se tocan al actualizar.", GRIS, 13),
             ], spacing=8), "Versión"),
             panel(ft.Column([
+                parrafo(AVISO_LEGAL, TEXTO, 13),
+                logo_tmdb(14),
+                parrafo(ATRIBUCION_TMDB, GRIS, 12),
+                parrafo(ATRIBUCION_JUSTWATCH, GRIS, 12),
+            ], spacing=8), "Acerca de Cine Joyas"),
+            panel(ft.Column([
+                parrafo("Estás usando Cine Joyas sin FilmAffinity: tus votos y "
+                        "recomendaciones salen de TMDb y de lo que votas aquí. Si quieres "
+                        "usar tu cuenta de FilmAffinity, pásate cuando quieras; tus votos de "
+                        "aquí se quedan guardados.", GRIS, 13),
+                ft.Row([boton_azul("Usar mi cuenta de FilmAffinity", ft.Icons.LOGIN,
+                                   lambda: (sin_fa.activar(False),
+                                            estado["pila"].clear(), pantalla_inicial()))])],
+                spacing=8), "Modo sin FilmAffinity") if sin_fa.activo() else ft.Container(),
+            panel(ft.Column([
                 auto,
                 parrafo("Mira tus votos nuevos cada 3 horas y lo demás a su ritmo (novedades "
                         "de tus almas gemelas, corrientes, fichas), siempre a paso tranquilo. "
@@ -5034,6 +5582,8 @@ def main(page: ft.Page):
                         "las tarjetas te dicen «En Filmin» cuando está en una de las tuyas.",
                         GRIS, 13),
                 selector_plataformas()], spacing=10), "Mis plataformas"),
+            panel(panel_amigos(), "Tus amigos de FilmAffinity"),
+            tarjeta_nivel(estado["rec"], con_alias=True) if estado.get("rec") else ft.Container(),
             panel(panel_corrientes(), "Corrientes"),
             panel(ft.Column(([
                 parrafo("Cine Joyas ya trae su propia clave de TMDb. Pon aquí otra solo si "
