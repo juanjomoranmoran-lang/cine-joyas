@@ -12,7 +12,7 @@ import sqlite3
 import subprocess
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import flet as ft
@@ -28,6 +28,8 @@ import estilo
 import sugerencias
 import completar_estilo
 import segundo_plano
+import novedades
+import mi_diario
 from progreso import PASOS, Progreso
 
 from recomendador import Recomendador, opciones_vacias, nota_corta, fecha_larga, sin_acentos
@@ -59,6 +61,7 @@ SECCIONES = [
     ("Documentales", {"documentales": True}),
     ("Series", {"series": True}),
     ("Volver a ver", {"volver": True}),
+    ("Diario", {"diario": True}),
     ("Mi Jellyfin", {"jellyfin": True}),
     ("Almas gemelas", {"almas": True}),
     ("Por votar en FA", {"pendientes": True}),
@@ -69,6 +72,7 @@ FILTRABLES = {"Recomendadas", "Documentales", "Series", "Mi Jellyfin"}
 SIN_PESTANA = {"Almas gemelas"}
 CLASICOS, ANTES_DE_CLASICOS = "clasicos", 1970
 CARPETA = config.CARPETA_APP
+MESES_CORTOS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 POR_TANDA = 20           # recomendaciones que se añaden cada vez que llegas al final
 TOPE_LISTA = 1000
 
@@ -145,7 +149,8 @@ def main(page: ft.Page):
         if not estado.get("mas") or e.extent_after is None or e.extent_after > 1500:
             return
         tanda, estado["mas"] = estado["mas"][:POR_TANDA], estado["mas"][POR_TANDA:]
-        lista.controls.extend(tarjeta(r, " · ".join(r["razones"])) for r in tanda)
+        hacer = estado.get("hacer_tarjeta") or (lambda r: tarjeta(r, " · ".join(r["razones"])))
+        lista.controls.extend(hacer(r) for r in tanda)
         lista.update()
 
     def mas_estanterias():
@@ -421,7 +426,9 @@ def main(page: ft.Page):
 
     # ---------- tarjetas y filas ----------
 
-    def tarjeta(r, texto_motivo, con_marcas=True):
+    def tarjeta(r, texto_motivo, con_marcas=True, grande=False):
+        """con_marcas: True (me interesa, la he visto...), "interesa", "volver" (enlace para
+        retirarla de Volver a ver) o False. grande: tarjeta destacada, más grande."""
         datos = " · ".join(str(x) for x in (r.get("anio"), r.get("pais")) if x)
         columna = [
             ft.Text(r["titulo"], size=17, weight=ft.FontWeight.BOLD, color=AZUL),
@@ -443,14 +450,35 @@ def main(page: ft.Page):
         if r.get("jellyfin"):
             columna.append(boton_jellyfin(r["jellyfin"]))
 
-        caja = ft.Container(bgcolor=PANEL, border=ft.Border.all(1, LINEA), padding=12,
+        caja = ft.Container(bgcolor=PANEL, padding=16 if grande else 12,
+                            border=ft.Border.all(2, CAJA_TUYA) if grande
+                            else ft.Border.all(1, LINEA),
                             ink=True, on_click=lambda e: ir(abrir_ficha, r["id"]))
+        if grande:
+            columna[0].size = 20
+            if texto_motivo:
+                texto_motivo_control = ft.Text(texto_motivo, color=TEXTO, size=14)
+                columna[[getattr(c, "italic", None) for c in columna].index(True)] = \
+                    texto_motivo_control
 
         def fuera():
             if caja in lista.controls:
                 lista.controls.remove(caja)
+            elif getattr(caja, "bloque", None) in lista.controls:
+                lista.controls.remove(caja.bloque)
             pintar_botones()
             page.update()
+
+        def retirar(e=None):
+            estado["rec"].retirar_de_volver(r["id"])
+            avisar_barra(f"«{r['titulo']}» retirada de Volver a ver.")
+            estado["volver_retiradas"] = estado.get("volver_retiradas", 0) + 1
+            if estado.get("pintar_retiradas"):
+                estado["pintar_retiradas"]()
+            fuera()
+
+        enlace_retirar = ([enlace("Retirar de Volver a ver", retirar)]
+                          if con_marcas == "volver" else [])
 
         def votar_aqui(n):
             estado["rec"].votar(r["id"], n)
@@ -468,7 +496,8 @@ def main(page: ft.Page):
                 ft.Text(f"Tu nota: {nota_corta(v['nota'])}", size=13, color=CAJA_TUYA,
                         weight=ft.FontWeight.BOLD),
                 enlace("Cambiar", la_he_visto),
-                enlace("Quitar mi nota", lambda e: preguntar_quitar())]
+                *([] if enlace_retirar else [enlace("Quitar mi nota", lambda e: preguntar_quitar())]),
+                *enlace_retirar]
             try:
                 acciones.update()
             except Exception:
@@ -509,7 +538,9 @@ def main(page: ft.Page):
         def pintar_acciones():
             if r["id"] > 0 and estado["rec"].estado_voto(r["id"])["nota"] is not None:
                 return pintar_votada()        # ya tiene tu nota: verla, cambiarla o quitarla
-            if not con_marcas:
+            if con_marcas == "volver":
+                acciones.controls = list(enlace_retirar)
+            elif not con_marcas:
                 acciones.controls = []
             elif con_marcas == "interesa" and r["id"] < 0:     # solo la conocemos por TMDb
                 acciones.controls = [ft.Text("Datos de TMDb", size=12, color=GRIS, italic=True),
@@ -534,7 +565,8 @@ def main(page: ft.Page):
         if r.get("nota_fa"):
             derecha.append(caja_nota(r["nota_fa"],
                                      f"{miles(r['votos_fa'])} votos" if r.get("votos_fa") else None))
-        caja.content = ft.Row([poster(r.get("poster")),
+        caja.content = ft.Row([poster(r.get("poster"), 120, 180) if grande
+                               else poster(r.get("poster")),
                                ft.Column(columna, spacing=4, expand=True)] + derecha,
                               vertical_alignment=ft.CrossAxisAlignment.START, spacing=14)
         return caja
@@ -2538,6 +2570,8 @@ def main(page: ft.Page):
 
     def mostrar(nombre, vaciar_buscador=True, completo=False):
         estado["mas"] = []
+        estado["hacer_tarjeta"] = None
+        estado["pintar_retiradas"] = None
         estado["baraja"] = None
         estado["posiciones"] = []
         estado["actual"] = None
@@ -2609,9 +2643,9 @@ def main(page: ft.Page):
         elif op.get("interesan"):
             pintar_me_interesan(rec)
         elif op["volver"]:
-            subtitulo.value = "Reencuentros y segundas oportunidades"
-            for v in rec.volver_a_ver(10):
-                lista.controls.append(tarjeta(v, v["motivo"], con_marcas=False))
+            pintar_volver(rec)
+        elif op.get("diario"):
+            pintar_diario(rec)
         else:
             subtitulo.value = f"Tu nota media: {nota_es(rec.media)}{texto_filtros()}"
             # Scroll infinito: se calculan de una vez y se pintan de POR_TANDA en POR_TANDA
@@ -2634,6 +2668,248 @@ def main(page: ft.Page):
 
     def titulo_bloque(texto):
         return ft.Text(texto, size=17, weight=ft.FontWeight.BOLD, color=TEXTO)
+
+    def pintar_diario(rec):
+        """Diario: lo que has visto (votado) cada mes o año, con un resumen y la lista
+        día a día (o semana a semana, en un año)."""
+        diario = mi_diario.Diario(rec)
+        periodo = estado.get("diario_periodo") or diario.este_mes()
+        res = diario.resumen(periodo)
+        subtitulo.value = "Lo que has visto cada mes y cada año, según la fecha de tus votos"
+
+        def ir_a(nuevo):
+            if nuevo:
+                estado["diario_periodo"] = nuevo
+                mostrar("Diario")
+
+        def titulo_de(pid):
+            return rec.fichas.get(pid, ("?",))[0]
+
+        # --- selector de periodo ---
+        modos = []
+        for tipo, texto in (("mes", "Por meses"), ("anio", "Por años")):
+            if tipo == periodo[0]:
+                modos.append(ft.Text(texto, size=13, color=TEXTO, weight=ft.FontWeight.BOLD))
+            else:
+                destino = (diario.este_mes() if tipo == "mes" else
+                           ("anio", periodo[1][:4]))
+                modos.append(enlace(texto, lambda e, d=destino: ir_a(d)))
+        anterior, siguiente = diario.vecino(periodo, -1), diario.vecino(periodo, 1)
+        opciones = [ft.DropdownOption(key=f"{p[0]}|{p[1]}",
+                                       text=f"{mi_diario.nombre_periodo(p)} ({n})")
+                    for p, n in diario.con_votos(periodo[0])]
+        saltar = ft.Dropdown(
+            label="Ir a", width=230, dense=True, options=opciones, text_size=13,
+            menu_height=420,
+            on_select=lambda e: ir_a(tuple(e.control.value.split("|", 1)))
+            if e.control.value else None)
+        nombre = res["nombre"]
+        lista.controls.append(ft.Row([
+            ft.IconButton(ft.Icons.CHEVRON_LEFT, icon_color=AZUL, disabled=not anterior,
+                          tooltip="Anterior", on_click=lambda e: ir_a(anterior)),
+            ft.Text(nombre[:1].upper() + nombre[1:], size=22, weight=ft.FontWeight.BOLD,
+                    color=TEXTO),
+            ft.IconButton(ft.Icons.CHEVRON_RIGHT, icon_color=AZUL, disabled=not siguiente,
+                          tooltip="Siguiente", on_click=lambda e: ir_a(siguiente)),
+            ft.Container(width=12),
+            *modos,
+            ft.Container(expand=True),
+            saltar,
+        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+        if not res["total"]:
+            lista.controls.append(panel(parrafo(
+                f"No votaste nada en {nombre}." if periodo[0] == "anio" else
+                f"No votaste nada en {nombre}. Usa las flechas o «Ir a» para ver otros "
+                f"meses.", GRIS, 14)))
+            return
+
+        # --- resumen ---
+        def linea(etiqueta, cosas):
+            if not cosas:
+                return None
+            return ft.Row([ft.Text(etiqueta, size=13, color=ETIQUETA, width=150,
+                                   weight=ft.FontWeight.BOLD),
+                           ft.Text(", ".join(f"{x} ({n})" for x, n in cosas), size=13,
+                                   color=TEXTO, expand=True)],
+                          vertical_alignment=ft.CrossAxisAlignment.START)
+
+        destacadas = []
+        for clave, texto in (("mejor", "La mejor"), ("peor", "La peor")):
+            if res.get(clave):
+                f, pid, n = res[clave]
+                destacadas.append(ft.Column([
+                    ft.Text(texto, size=13, color=ETIQUETA, weight=ft.FontWeight.BOLD),
+                    fila(rec._fila(pid))], spacing=4, expand=True))
+        cabeza = [
+            ft.Text(res["frase"], size=16, weight=ft.FontWeight.BOLD, color=TEXTO),
+            ft.Row([
+                caja_nota(round(res["media"], 1),
+                          "tu media del año" if periodo[0] == "anio" else "tu media del mes",
+                          CAJA_TUYA),
+                caja_nota(round(res["media_general"], 1), "tu media general"),
+            ], spacing=16, vertical_alignment=ft.CrossAxisAlignment.START),
+        ]
+        if destacadas:
+            cabeza.append(ft.Row(destacadas, spacing=12,
+                                 vertical_alignment=ft.CrossAxisAlignment.START))
+        lista.controls.append(panel(ft.Column(cabeza, spacing=12), "Resumen"))
+
+        if res.get("por_mes") and any(res["por_mes"]):
+            tope = max(res["por_mes"])
+            barras = []
+            for i, n in enumerate(res["por_mes"]):
+                mes = ("mes", f"{periodo[1]}-{i + 1:02d}")
+                barras.append(ft.Container(
+                    ink=bool(n), on_click=(lambda e, m=mes: ir_a(m)) if n else None,
+                    tooltip=f"{n} en {mi_diario.nombre_periodo(mes)}" if n else None,
+                    content=ft.Column([
+                        ft.Text(str(n) if n else "", size=11, color=GRIS),
+                        ft.Container(width=30, height=max(2, round(90 * n / tope)),
+                                     bgcolor=CAJA_MEDIA if n else LINEA, border_radius=2),
+                        ft.Text(MESES_CORTOS[i], size=11, color=TEXTO),
+                    ], spacing=3, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        alignment=ft.MainAxisAlignment.END)))
+            lista.controls.append(panel(ft.Column([
+                ft.Row(barras, spacing=14, height=130,
+                       vertical_alignment=ft.CrossAxisAlignment.END),
+                ft.Text("Pulsa un mes para verlo.", size=12, color=GRIS)], spacing=6),
+                "Por meses"))
+
+        lineas = [linea("Directores", res.get("directores")),
+                  linea("Géneros", res.get("generos")),
+                  linea("Corrientes y sagas", res.get("corrientes")),
+                  linea("Décadas", res.get("decadas")),
+                  linea("Países", res.get("paises"))]
+        lineas = [x for x in lineas if x]
+        if lineas:
+            lista.controls.append(panel(ft.Column(lineas, spacing=8), "Lo más visto"))
+
+        def con_pie(pid, nota):
+            r = rec._fila(pid)
+            r["pie"] = f"tu nota {nota_corta(nota)}"
+            return r
+
+        if res.get("descubrimientos"):
+            lista.controls.append(panel(ft.Column([
+                parrafo("Películas poco conocidas a las que diste un 8 o más.", GRIS, 13),
+                tira([con_pie(p, n) for _, p, n in res["descubrimientos"][:20]])],
+                spacing=8), "Descubrimientos"))
+        if res.get("primeras"):
+            primeras = res["primeras"]
+            muestra = ", ".join(f"{d} («{titulo_de(p)}»)" for d, p in primeras[:12])
+            if len(primeras) > 12:
+                muestra += f" y {len(primeras) - 12} más"
+            lista.controls.append(panel(ft.Column([
+                parrafo(f"Directores de los que viste tu primera película: {len(primeras)}. "
+                        f"Primero, los que más te gustaron.", GRIS, 13),
+                parrafo(muestra, TEXTO, 13)], spacing=6), "Primeras veces"))
+        for clave, texto in (("series", "Series"), ("documentales", "Documentales")):
+            if res.get(clave):
+                lista.controls.append(panel(
+                    tira([con_pie(p, n) for _, p, n in res[clave][:30]]),
+                    f"{texto} ({len(res[clave])})"))
+
+        # --- lista cronológica ---
+        lista.controls.append(titulo_bloque("Semana a semana" if periodo[0] == "anio"
+                                            else "Día a día"))
+        elementos, grupo_actual = [], None
+        for f, pid, n in res["entradas"]:
+            if periodo[0] == "anio":
+                dia = date.fromisoformat(f)
+                lunes = (dia - timedelta(days=dia.weekday())).isoformat()
+                grupo, texto = lunes, f"Semana del {fecha_larga(lunes)}"
+            else:
+                grupo, texto = f, fecha_larga(f)
+            if grupo != grupo_actual:
+                grupo_actual = grupo
+                elementos.append({"cabecera": texto})
+            elementos.append({"pid": pid})
+
+        def hacer(el):
+            if "cabecera" in el:
+                return ft.Container(ft.Text(el["cabecera"], size=13, color=ETIQUETA,
+                                            weight=ft.FontWeight.BOLD),
+                                    padding=ft.Padding(2, 8, 0, 0))
+            return fila(rec._fila(el["pid"]))
+        estado["hacer_tarjeta"] = hacer
+        estado["mas"] = elementos[POR_TANDA * 2:]
+        lista.controls.extend(hacer(el) for el in elementos[:POR_TANDA * 2])
+
+    def pintar_volver(rec):
+        """Volver a ver: arriba una segunda oportunidad destacada; debajo, reencuentros con
+        segundas oportunidades intercaladas, sin fin y distintos en cada visita."""
+        volver = rec.volver_a_ver()
+        n_re, n_se = volver["reencuentros"], volver["segundas"]
+        partes = []
+        if n_re:
+            partes.append(f"{n_re} reencuentros" if n_re != 1 else "1 reencuentro")
+        if n_se:
+            partes.append(f"{n_se} segundas oportunidades" if n_se != 1
+                          else "1 segunda oportunidad")
+        subtitulo.value = (" y ".join(partes) + " · cambian cada vez que entras" if partes
+                           else "Aún no hay nada que proponerte volver a ver")
+        estado["volver_retiradas"] = volver["retiradas"]
+
+        def hacer(v):
+            return tarjeta(v, v["motivo"], con_marcas="volver")
+        estado["hacer_tarjeta"] = hacer
+
+        enlaces = ft.Row([], alignment=ft.MainAxisAlignment.END, spacing=16)
+
+        def pintar_enlaces():
+            n = estado.get("volver_retiradas", 0)
+            enlaces.controls = [enlace("Otras propuestas", lambda e: mostrar("Volver a ver"))]
+            if n:
+                enlaces.controls.insert(0, enlace(f"Ver las que retiraste ({n})",
+                                                  lambda e: ir(abrir_volver_retiradas),
+                                                  tamano=12))
+            try:
+                enlaces.update()
+            except Exception:
+                pass
+        estado["pintar_retiradas"] = pintar_enlaces
+        pintar_enlaces()
+        lista.controls.append(enlaces)
+
+        d = volver["destacada"]
+        if d:
+            caja = tarjeta(d, d["motivo"], con_marcas="volver", grande=True)
+            bloque = ft.Column([titulo_bloque("Esta no la disfrutaste demasiado..."), caja],
+                               spacing=6)
+            caja.bloque = bloque
+            lista.controls.append(bloque)
+            lista.controls.append(titulo_bloque("Más para volver a ver"))
+        estado["mas"] = volver["lista"][POR_TANDA:]
+        for v in volver["lista"][:POR_TANDA]:
+            lista.controls.append(hacer(v))
+
+    def abrir_volver_retiradas():
+        rec = estado["rec"]
+        filas = ft.Column(spacing=8)
+
+        def pintar():
+            retiradas = rec.volver_retiradas()
+            if not retiradas:
+                filas.controls = [parrafo("No has retirado ninguna.", GRIS, 13)]
+            else:
+                filas.controls = [fila(r, enlace("Devolver", lambda e, pid=r["id"]: devolver(pid)))
+                                  for r in retiradas]
+            try:
+                filas.update()
+            except Exception:
+                pass
+
+        def devolver(pid):
+            rec.devolver_a_volver(pid)
+            avisar_barra("Devuelta a Volver a ver.")
+            pintar()
+
+        pintar()
+        pintar_vista([boton_volver(), panel(ft.Column([
+            parrafo("Estas no saldrán en Volver a ver. Pulsa «Devolver» para que vuelvan "
+                    "a proponerse.", GRIS, 13), filas], spacing=10),
+            "Retiradas de Volver a ver")])
 
     def pintar_me_interesan(rec):
         orden = estado.get("orden_interesan", "fecha")
@@ -3238,7 +3514,7 @@ def main(page: ft.Page):
             segundo_plano.orden("con_ventana")      # con la ventana abierta sobra el icono
             seguir_gestor()
         elif (segundo_plano.automatico() and not estado.get("detenido_a_mano")
-              and estado["modo"] in ("normal", "primera")):
+              and estado["modo"] in ("normal", "primera", "novedades")):
             lanzar_gestor()
 
     # ---------- inicio: bienvenida, primera descarga o uso normal ----------
@@ -3263,16 +3539,49 @@ def main(page: ft.Page):
         """Decide qué enseñar al abrir: bienvenida, primera descarga o las recomendaciones."""
         if not config.mi_usuario():
             estado["modo"] = "bienvenida"
+            novedades.marcar_vistas()        # primera vez: no hay nada «nuevo» que contar
             modo_reducido()
             abrir_bienvenida()
         elif config.leer("primera_descarga") == "en_curso" or not mis_votos_guardados():
             estado["modo"] = "primera"
+            novedades.marcar_vistas()
             modo_reducido()
             abrir_primera_descarga()
+        elif novedades.pendientes():
+            estado["modo"] = "novedades"
+            modo_reducido()
+            abrir_novedades(al_empezar=True)
         else:
             entrar_normal()
         if estado["modo"] != "bienvenida":
             seguir_o_lanzar()
+
+    def abrir_novedades(al_empezar=False):
+        """Lo nuevo de cada versión. Al abrir tras actualizar (al_empezar), es la primera
+        pantalla y «Empezar» lleva a la app; desde Ajustes, todas las versiones."""
+        lista_versiones = novedades.pendientes() if al_empezar else novedades.todas()
+        bloques = []
+        for version, cosas in lista_versiones:
+            bloques.append(panel(ft.Column(
+                [ft.Row([ft.Text("•", size=14, color=GRIS),
+                         ft.Text(c, size=14, color=TEXTO, expand=True)],
+                        spacing=8, vertical_alignment=ft.CrossAxisAlignment.START)
+                 for c in cosas], spacing=8), f"Cine Joyas {version}"))
+        if al_empezar:
+            def empezar():
+                novedades.marcar_vistas()
+                entrar_normal()
+            titulo = (f"Novedades de la versión {config.VERSION}" if len(lista_versiones) <= 1
+                      else f"Novedades hasta la versión {config.VERSION}")
+            pintar_vista([
+                ft.Text(titulo, size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
+                *bloques,
+                ft.Row([boton_azul("Empezar", ft.Icons.ARROW_FORWARD, empezar)]),
+            ])
+        else:
+            pintar_vista([ft.Row([boton_volver()]),
+                          ft.Text("Novedades", size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
+                          *bloques])
 
     def modo_reducido():
         """Mientras no hay datos: sin pestañas, filtros ni buscador."""
@@ -4145,6 +4454,7 @@ def main(page: ft.Page):
             ft.Text("Ajustes", size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
             panel(ft.Column([
                 ft.Row([parrafo(f"Cine Joyas {config.VERSION}"),
+                        enlace("Novedades", lambda e: ir(abrir_novedades)),
                         enlace("Buscar actualizaciones", buscar_version)], spacing=16),
                 aviso_version_ajustes,
                 parrafo("Al abrirse, Cine Joyas mira una vez al día si hay una versión nueva "
@@ -4330,7 +4640,11 @@ def main(page: ft.Page):
         bgcolor=BARRA, padding=ft.Padding(20, 12, 20, 12),
         content=ft.Row([
             ft.Row([atras, ft.Text("Cine Joyas", size=24, weight=ft.FontWeight.BOLD,
-                                   color="#ffffff")], spacing=4, tight=True),
+                                   color="#ffffff"),
+                    ft.Container(ft.Text(config.VERSION, size=11, color="#9fb3cc"),
+                                 padding=ft.Padding(4, 8, 0, 0),
+                                 tooltip=f"Cine Joyas {config.VERSION}")],
+                   spacing=4, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             ft.Row([sync_boton, drive_boton, ajustes_boton, sync_estado], spacing=6,
                    expand=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             buscador,

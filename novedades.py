@@ -1,0 +1,94 @@
+"""
+Cine Joyas: novedades de cada versión, para enseñarlas al abrir la app tras actualizar.
+
+La más nueva va primero. Al publicar una versión, añade aquí su entrada (texto breve, para
+cualquier usuario) antes de cambiar config.VERSION.
+
+Uso en la consola:
+    python novedades.py          -> todas las novedades
+    python novedades.py 1.1.2    -> las que hay desde la 1.1.2 (sin incluirla)
+"""
+import sys
+
+import config
+
+CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
+
+NOVEDADES = [
+    ("1.3.0", [
+        "«Volver a ver» es mucho más larga y cambia cada vez que entras: reencuentros con "
+        "películas que te gustaron hace años y segundas oportunidades para las que no.",
+        "Arriba, una segunda oportunidad destacada, con el porqué: tu nota, la de "
+        "FilmAffinity y lo que tiene que ver con tus gustos de ahora.",
+        "«Retirar de Volver a ver» quita una película de esa lista. Las retiradas se pueden "
+        "recuperar desde «Ver las que retiraste».",
+        "Nueva pestaña «Diario»: lo que has visto cada mes y cada año, con un resumen "
+        "(tu media, la mejor y la peor, directores, géneros, descubrimientos y primeras "
+        "veces) y la lista día a día.",
+        "El número de versión se ve en la barra de arriba y en Ajustes.",
+        "Esta pantalla: al actualizar, verás aquí lo nuevo. También se puede consultar en Ajustes.",
+    ]),
+    ("1.2.0", [
+        "Al empezar, la app te pregunta tus géneros y corrientes favoritos.",
+        "Maratones también por corrientes, a mano desde arriba de Sugerencias.",
+        "En cada ficha, «Su árbol»: lo que vino antes y lo que vino después de esa película.",
+        "«De estética parecida»: películas con fotografía, diseño y vestuario afines.",
+        "Sugerencias sin fin: muchos más «Porque te gustó…», distintos en cada visita.",
+    ]),
+    ("1.1.2", [
+        "Las series documentales pasan a Documentales.",
+        "Más documentales y series de tus almas gemelas desde la primera descarga.",
+    ]),
+    ("1.1.1", [
+        "Las maratones solo proponen películas.",
+        "Nombres clave sin repetidos y flecha para volver atrás desde ellos.",
+    ]),
+    ("1.1.0", [
+        "Corrientes de cine: vecinas, puentes, nombres clave, maratones y «Corrientes para ti».",
+        "Tus géneros y corrientes favoritos pesan en las recomendaciones.",
+        "En las fichas, los géneros y las palabras clave se pueden pulsar.",
+    ]),
+]
+
+
+def _numeros(version):
+    try:
+        return tuple(int(x) for x in str(version).strip().lstrip("v").split("."))
+    except ValueError:
+        return (0,)
+
+
+def desde(vista, hasta=None):
+    """Las novedades posteriores a «vista» y hasta la versión actual, la más nueva primero.
+    Sin «vista» (quien venía de una versión sin esta pantalla): solo la actual."""
+    hasta = _numeros(hasta or config.VERSION)
+    validas = [(v, l) for v, l in NOVEDADES if _numeros(v) <= hasta]
+    if not vista:
+        return validas[:1]
+    return [(v, l) for v, l in validas if _numeros(v) > _numeros(vista)]
+
+
+def todas(hasta=None):
+    hasta = _numeros(hasta or config.VERSION)
+    return [(v, l) for v, l in NOVEDADES if _numeros(v) <= hasta]
+
+
+def pendientes():
+    """Lo que hay que enseñar al abrir (lista vacía si ya se vio)."""
+    vista = config.leer(CLAVE_VISTA)
+    if vista == config.VERSION:
+        return []
+    return desde(vista)
+
+
+def marcar_vistas():
+    config.guardar(CLAVE_VISTA, config.VERSION)
+
+
+if __name__ == "__main__":
+    lista = desde(sys.argv[1]) if len(sys.argv) > 1 else todas(hasta="99")
+    for version, cosas in lista:
+        print(f"Cine Joyas {version}")
+        for c in cosas:
+            print(f"  - {c}")
+        print()

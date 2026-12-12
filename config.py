@@ -15,7 +15,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # Carpeta de la aplicación: la del ejecutable si va empaquetada; si no, la de este archivo.
 # Todas las rutas (datos/, .env, traducciones.csv...) son relativas a ella.

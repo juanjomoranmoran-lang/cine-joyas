@@ -52,8 +52,14 @@ JOYA_MAX_VOTOS_TMDB = 500     # ...o en TMDb, si no tenemos la de FilmAffinity
 TIPOS_EXCLUIDOS = {"Interactivo", "Videoclip", "Vídeo musical", "Cortometraje", "Corto", "Episodio"}
 MAX_POR_ALMA = 4              # recomendaciones como mucho por alma gemela cuando es la única que la avala
 REDONDEO_FA = "arriba"        # cómo pasar tu nota con decimales a FilmAffinity: "arriba" o "abajo"
-REENCUENTRO_ANOS = 10         # años desde que votaste con 8 o más
-SEGUNDA_OPORTUNIDAD_ANOS = 8  # años desde que votaste con 6 o menos
+REENCUENTRO_ANOS = 5          # años desde que votaste con 8 o más
+REENCUENTRO_SIETE_ANOS = 12   # ...o con un 7, si hace muchos años
+SEGUNDA_OPORTUNIDAD_ANOS = 5  # años desde que votaste con 6 o menos...
+SEGUNDA_OPORTUNIDAD_FA = 6.8  # ...a una película que FilmAffinity puntúa al menos así
+VOLVER_RECIENTES = 40         # en «Volver a ver», las que salieron arriba hace poco bajan
+CLAVE_VOLVER_RECIENTES = "volver_vistas_recientes"   # ajustes (tabla ajustes, config.py)
+CLAVE_VOLVER_DESTACADAS = "volver_destacadas_recientes"
+CLAVE_VOLVER_RETIRADAS = "volver_retiradas"
 
 # --- Cómo aprende tu perfil ---
 MINIMO_PELICULAS = 3          # un rasgo necesita al menos 3 películas tuyas
@@ -921,11 +927,85 @@ class Recomendador:
         resultado.sort(key=lambda r: r["puntos"], reverse=True)
         return resultado[:cuantas]
 
-    def volver_a_ver(self, cuantas=10):
-        """Reencuentros con tus favoritas de hace años y segundas oportunidades."""
+    # ----- Volver a ver -----
+
+    def _volver_ids(self, clave):
+        try:
+            return [int(x) for x in json.loads(config.leer(clave) or "[]")]
+        except (ValueError, TypeError):
+            return []
+
+    def volver_retiradas(self):
+        """Las que retiraste de «Volver a ver», de la última a la primera."""
+        return [self._fila(p) for p in reversed(self._volver_ids(CLAVE_VOLVER_RETIRADAS))
+                if p in self.fichas]
+
+    def retirar_de_volver(self, pid):
+        ids = [p for p in self._volver_ids(CLAVE_VOLVER_RETIRADAS) if p != pid] + [pid]
+        config.guardar(CLAVE_VOLVER_RETIRADAS, json.dumps(ids))
+
+    def devolver_a_volver(self, pid):
+        ids = [p for p in self._volver_ids(CLAVE_VOLVER_RETIRADAS) if p != pid]
+        config.guardar(CLAVE_VOLVER_RETIRADAS, json.dumps(ids))
+
+    def _rasgos_que_gustan(self, propios, azar=None, n=2, sin=(), umbral=0.5):
+        """Rasgos de la película con mucha afinidad tuya (directores, corrientes, temas...);
+        con azar, dos cualesquiera de los mejores, para que no salgan siempre los mismos."""
+        buenos = sorted(((self.afinidad[r], r) for r in propios
+                         if self.afinidad.get(r, 0) >= umbral
+                         and r.split(":", 1)[0] not in ("decada", "pais", "genero")
+                         and r not in sin),
+                        reverse=True)[:5]
+        if azar and len(buenos) > n:
+            buenos = sorted(azar.sample(buenos, n), reverse=True)
+        return [nombre_rasgo(r, self.nombres_etiquetas) for _, r in buenos[:n]]
+
+    def _parecida_favorita(self, pid, propios):
+        """Una película que te encantó (9 o más) y que comparte mucho con esta."""
+        utiles = {r for r in propios if r.split(":", 1)[0] not in ("decada", "pais", "genero")}
+        if len(utiles) < 3:
+            return None
+        mejor, mejor_valor = None, 0.25
+        for otra, (nota, _) in self.votos.items():
+            if nota < 9 or otra == pid:
+                continue
+            suyos = self.rasgos.get(otra)
+            if not suyos:
+                continue
+            comunes = len(utiles & suyos)
+            if comunes < 3:
+                continue
+            valor = comunes / len(utiles | suyos)
+            if valor > mejor_valor:
+                mejor, mejor_valor = otra, valor
+        return mejor
+
+    def volver_a_ver(self, cuantas=None, azar=None, recordar=True):
+        """Reencuentros con tus favoritas de hace años y segundas oportunidades para las que
+        no te gustaron y FilmAffinity aprecia mucho más. Distintas en cada visita: azar
+        ponderado por puntos y, abajo, las que salieron arriba las últimas veces.
+
+        Devuelve {"destacada": una segunda oportunidad para arriba (o None),
+                  "lista": el resto, intercalando ~1 segunda oportunidad de cada 4,
+                  "reencuentros": n, "segundas": n, "retiradas": n}"""
         hoy = date.today()
+        azar = azar or random.Random()
+        retiradas = set(self._volver_ids(CLAVE_VOLVER_RETIRADAS))
+        recientes = self._volver_ids(CLAVE_VOLVER_RECIENTES)
+        bajar = set(recientes)
+        destacadas_antes = self._volver_ids(CLAVE_VOLVER_DESTACADAS)
+
+        # Tus votos por director, para «desde entonces te han gustado X y Y»
+        por_director = defaultdict(list)
+        for pid, (nota, fecha) in self.votos.items():
+            for d in (self.fichas.get(pid, (None,) * 7)[6] or "").split(", "):
+                if d:
+                    por_director[d].append((pid, nota, fecha or ""))
+
         reencuentros, segundas = [], []
         for pid, (nota, fecha) in self.votos.items():
+            if pid in retiradas:
+                continue
             titulo, anio, pais, tipo, nota_fa, votos_fa, directores = \
                 self.fichas.get(pid, (None,) * 7)
             propios = self.rasgos.get(pid, set())
@@ -933,40 +1013,141 @@ class Recomendador:
                 continue
             anos = (hoy - date.fromisoformat(fecha)).days / 365.25
             encaje = sum(self.afinidad.get(r, 0) for r in propios) / math.sqrt(len(propios))
+            datos = {"pid": pid, "titulo": titulo, "anio": anio, "nota": nota, "fecha": fecha,
+                     "anos": anos, "nota_fa": nota_fa, "directores": directores,
+                     "propios": propios}
+            if (nota >= 8 and anos >= REENCUENTRO_ANOS) or \
+                    (nota >= 7 and anos >= REENCUENTRO_SIETE_ANOS):
+                datos["puntos"] = encaje + 0.3 * (nota - 8) + 0.12 * anos
+                reencuentros.append(datos)
+            elif (nota <= 6 and anos >= SEGUNDA_OPORTUNIDAD_ANOS and nota_fa
+                  and nota_fa >= SEGUNDA_OPORTUNIDAD_FA and nota_fa - nota >= 1.0
+                  and encaje >= 0):
+                datos["puntos"] = encaje + 0.5 * (nota_fa - nota) + 0.03 * anos
+                segundas.append(datos)
 
-            if nota >= 8 and anos >= REENCUENTRO_ANOS:
-                puntos = encaje + 0.3 * (nota - 8) + 0.05 * anos
-                reencuentros.append((puntos, pid, titulo, anio, nota, fecha, nota_fa))
-            elif (nota <= 6 and anos >= SEGUNDA_OPORTUNIDAD_ANOS
-                  and nota_fa and nota_fa >= 7.0 and encaje > 0):
-                puntos = encaje + 0.5 * (nota_fa - nota)
-                segundas.append((puntos, pid, titulo, anio, nota, fecha, nota_fa))
+        def barajar(lista):
+            # Azar ponderado (Gumbel): las de más puntos suelen ir arriba, pero no siempre;
+            # las que salieron arriba hace poco bajan
+            for d in lista:
+                ruido = -math.log(-math.log(azar.random() or 1e-12))
+                d["orden"] = d["puntos"] / 0.7 + ruido - (2.5 if d["pid"] in bajar else 0)
+            lista.sort(key=lambda d: d["orden"], reverse=True)
+            return lista
 
-        azar = random.Random(hoy.toordinal())   # cambia cada día, no cada vez que lo lanzas
+        barajar(reencuentros)
+        barajar(segundas)
 
-        def elegir(lista, n):
-            lista.sort(key=lambda x: x[0], reverse=True)
-            mejores = lista[:max(n * 4, 8)]
-            return azar.sample(mejores, min(n, len(mejores)))
-
-        n_segundas = max(1, cuantas // 3)
-        elegidas = [("reencuentro", x) for x in elegir(reencuentros, cuantas - n_segundas)]
-        elegidas += [("segunda", x) for x in elegir(segundas, n_segundas)]
+        destacada = None
+        if segundas:
+            # La destacada rota: no repite ninguna de las últimas destacadas mientras haya otras
+            libres = [d for d in segundas if d["pid"] not in destacadas_antes] or segundas
+            destacada = libres[0]
+            segundas.remove(destacada)
 
         lista = []
-        for clase, (_, pid, titulo, anio, nota, fecha, nota_fa) in elegidas:
-            cuando = int(fecha[:4])
+        resto_s = list(segundas)
+        for i, d in enumerate(reencuentros):
+            if i % 3 == 2 and resto_s:          # 3 reencuentros, 1 segunda oportunidad...
+                lista.append(("segunda", resto_s.pop(0)))
+            lista.append(("reencuentro", d))
+        lista += [("segunda", d) for d in resto_s]
+        if cuantas is not None:
+            lista = lista[:cuantas]
+
+        if recordar:
+            arriba = [d["pid"] for _, d in lista[:12]]
+            nuevas = [p for p in recientes if p not in arriba] + arriba
+            config.guardar(CLAVE_VOLVER_RECIENTES, json.dumps(nuevas[-VOLVER_RECIENTES:]))
+            if destacada:
+                tope = max(0, min(5, len(segundas)))     # con pocas, que pueda repetir
+                antes = [p for p in destacadas_antes if p != destacada["pid"]]
+                config.guardar(CLAVE_VOLVER_DESTACADAS,
+                               json.dumps((antes + [destacada["pid"]])[-tope:] if tope else []))
+
+        def tarjeta_de(clase, d, destacar=False):
             if clase == "reencuentro":
-                motivo = (f"Le diste un {nota} en {cuando}, hace {hoy.year - cuando} años. "
-                          f"¿Qué tal un reencuentro?")
+                motivo = self._motivo_reencuentro(d, por_director, azar)
             else:
-                motivo = (f"Le diste un {nota} en {cuando}, pero FilmAffinity le da un "
-                          f"{nota_es(nota_fa)} y encaja con tu gusto actual. "
-                          f"¿Una segunda oportunidad?")
-            lista.append({"id": pid, "titulo": titulo, "anio": anio, "clase": clase,
-                          "motivo": motivo, "poster": self.poster(pid),
-                          "plataformas": self.plataformas(pid)})
-        return lista
+                motivo = self._motivo_segunda(d, por_director, azar, destacar)
+            pid = d["pid"]
+            return {"id": pid, "titulo": d["titulo"], "anio": d["anio"], "clase": clase,
+                    "directores": d["directores"], "nota_fa": d["nota_fa"],
+                    "votos_fa": self.fichas.get(pid, (None,) * 7)[5],
+                    "tu_nota": d["nota"], "tu_fecha": d["fecha"],
+                    "motivo": motivo, "poster": self.poster(pid),
+                    "plataformas": self.plataformas(pid)}
+
+        return {"destacada": tarjeta_de("segunda", destacada, True) if destacada else None,
+                "lista": [tarjeta_de(c, d) for c, d in lista],
+                "reencuentros": len(reencuentros),
+                "segundas": len(segundas) + (1 if destacada else 0),
+                "retiradas": len(retiradas)}
+
+    def _amadas_del_director(self, d, por_director, despues=True):
+        """Otras películas de su director que te gustaron (8 o más), votadas después."""
+        amadas = []
+        for director in (d["directores"] or "").split(", "):
+            for otra, nota, fecha in por_director.get(director, ()):
+                if (otra != d["pid"] and nota >= 8 and (not despues or fecha > d["fecha"])
+                        and self.fichas.get(otra, (None,) * 4)[3] not in TIPOS_EXCLUIDOS
+                        and "episodio" not in (self.fichas.get(otra, ("",))[0] or "").lower()):
+                    amadas.append((nota, otra, director))
+        amadas.sort(reverse=True)
+        return amadas
+
+    def _motivo_reencuentro(self, d, por_director, azar):
+        nota, cuando, anos = nota_corta(d["nota"]), int(d["fecha"][:4]), int(d["anos"])
+        plantillas = [
+            f"Le diste un {nota} en {cuando}, hace {anos} años. ¿Qué tal un reencuentro?",
+            f"La votaste en {cuando} con un {nota}. Han pasado {anos} años.",
+        ]
+        if d["nota"] >= 8:
+            plantillas.append(f"Una de tus favoritas de {cuando} (le diste un {nota}). "
+                              f"Hace {anos} años que la votaste.")
+        fijas = len(plantillas)
+        amadas = self._amadas_del_director(d, por_director)
+        if amadas:
+            titulos = [self.fichas[o][0] for _, o, _ in amadas[:2]]
+            y = " y ".join(f"«{t}»" for t in titulos)
+            verbo = "te han gustado" if len(titulos) > 1 else "te ha gustado"
+            plantillas.append(f"Hace {anos} años que la votaste con un {nota} y desde entonces "
+                              f"{verbo} {y}, del mismo director.")
+        gustos = self._rasgos_que_gustan(d["propios"], azar)
+        if gustos:
+            plantillas.append(f"Le diste un {nota} hace {anos} años, y tiene cosas que hoy "
+                              f"te gustan mucho: {' y '.join(gustos)}.")
+        # Las más personales salen más a menudo
+        pesos = [1] * fijas + [2] * (len(plantillas) - fijas)
+        return azar.choices(plantillas, weights=pesos)[0]
+
+    def _motivo_segunda(self, d, por_director, azar, destacar=False):
+        nota, cuando = nota_corta(d["nota"]), int(d["fecha"][:4])
+        base = (f"Le diste un {nota} en {cuando}, pero en FilmAffinity tiene un "
+                f"{nota_es(d['nota_fa'])}.")
+        extras = []
+        amadas = self._amadas_del_director(d, por_director, despues=False)
+        sin = set()
+        if amadas:
+            _, otra, director = amadas[0]
+            sin.add(f"director:{director}")       # ya se nombra: no repetirlo en los rasgos
+            extras.append(f"De {director} te gustó mucho «{self.fichas[otra][0]}» "
+                          f"(le diste un {nota_corta(self.votos[otra][0])}).")
+        gustos = self._rasgos_que_gustan(d["propios"], azar, sin=sin,
+                                         umbral=0.25 if destacar else 0.5)
+        if gustos:
+            extras.append(f"Tiene cosas que hoy valoras: {' y '.join(gustos)}.")
+        if destacar or not extras:
+            parecida = self._parecida_favorita(d["pid"], d["propios"])
+            if parecida:
+                extras.append(f"Se parece a «{self.fichas[parecida][0]}», a la que diste un "
+                              f"{nota_corta(self.votos[parecida][0])}.")
+        if destacar:
+            cierre = f"Han pasado {int(d['anos'])} años: quizá merezca otra oportunidad."
+            return " ".join([base] + extras + [cierre])
+        if extras:
+            return f"{base} {azar.choice(extras)} ¿Una segunda oportunidad?"
+        return f"{base} ¿Una segunda oportunidad?"
 
     def ficha(self, pid):
         """Todo lo que sabemos de una película, para mostrar su ficha."""
@@ -1749,13 +1930,22 @@ class Recomendador:
 # Consola
 # ---------------------------------------------------------------------------
 
-def imprimir_volver(lista):
-    if not lista:
+def imprimir_volver(volver, cuantas=None):
+    lista = volver["lista"][:cuantas] if cuantas else volver["lista"]
+    if not lista and not volver["destacada"]:
         return
-    print("Para volver a ver\n")
+    print(f"Para volver a ver: {volver['reencuentros']} reencuentros y "
+          f"{volver['segundas']} segundas oportunidades"
+          + (f" ({volver['retiradas']} retiradas)" if volver["retiradas"] else "") + "\n")
+    if volver["destacada"]:
+        v = volver["destacada"]
+        print("  Esta no la disfrutaste demasiado...")
+        print(f"  >> {v['titulo']} ({v['anio']})  [{v['id']}]")
+        print(f"     {v['motivo']}\n")
     for v in lista:
-        print(f"  * {v['titulo']} ({v['anio']})  [{v['id']}]")
-        print(f"    {v['motivo']}")
+        marca = "2ª" if v["clase"] == "segunda" else " *"
+        print(f"  {marca} {v['titulo']} ({v['anio']})  [{v['id']}]")
+        print(f"     {v['motivo']}")
         print()
 
 
@@ -1775,7 +1965,7 @@ def main():
         return
 
     if op["volver"]:
-        imprimir_volver(rec.volver_a_ver(10))
+        imprimir_volver(rec.volver_a_ver(), 30)
         return
 
     filtros = [modo for modo in ("series", "documentales") if op[modo]]
@@ -1799,7 +1989,7 @@ def main():
             print(f"    Ver en: {', '.join(r['plataformas'][:3])}")
         print()
 
-    imprimir_volver(rec.volver_a_ver(3))
+    imprimir_volver(rec.volver_a_ver(3, recordar=False))
 
 
 if __name__ == "__main__":
