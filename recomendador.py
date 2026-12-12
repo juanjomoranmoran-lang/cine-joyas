@@ -561,6 +561,57 @@ class Recomendador:
             "SELECT plataforma FROM tmdb_plataformas "
             "WHERE fa_id = ? AND modalidad = 'Suscripción'", (pid,))]
 
+    # ----- dónde verla (donde_ver.py) -----
+
+    def _disponibles(self):
+        """{película: plataformas de las habituales donde se puede ver sin pagar aparte}."""
+        if getattr(self, "_cache_disponibles", None) is None:
+            import donde_ver
+            disponibles = defaultdict(set)
+            for pid, nombre in self.bd.execute(
+                    "SELECT fa_id, plataforma FROM tmdb_plataformas WHERE modalidad IN "
+                    "(?, ?, ?)", donde_ver.PARA_VER_HOY):
+                visible = donde_ver.canonica(nombre)
+                if visible:
+                    disponibles[pid].add(visible)
+            gratis = defaultdict(dict)        # {película: {plataforma: 'gratis'|'quizas'}}
+            for pid, nombre, modalidad in self.bd.execute(
+                    "SELECT fa_id, plataforma, modalidad FROM tmdb_plataformas"):
+                g = donde_ver.gratuidad(nombre, modalidad)
+                if g:
+                    visible = donde_ver.nombre_visible(nombre)
+                    if gratis[pid].get(visible) != "gratis":
+                        gratis[pid][visible] = g
+            self._cache_gratis = gratis
+            self._cache_disponibles = disponibles
+            self.mis_plataformas = donde_ver.mis_plataformas()
+        return self._cache_disponibles
+
+    def gratis_en(self, pid):
+        """(plataformas donde es gratis, plataformas donde puede serlo), ordenadas."""
+        self._disponibles()
+        g = self._cache_gratis.get(pid, {})
+        import donde_ver
+        return (sorted((n for n, t in g.items() if t == "gratis"), key=donde_ver.orden_gratis),
+                sorted((n for n, t in g.items() if t == "quizas"), key=donde_ver.orden_gratis))
+
+    def es_gratis(self, pid):
+        self._disponibles()
+        return "gratis" in self._cache_gratis.get(pid, {}).values()
+
+    def recargar_plataformas(self):
+        """Tras cambiar «Mis plataformas» o llegar datos nuevos."""
+        self._cache_disponibles = None
+        self._disponibles()
+
+    def en_mis_plataformas(self, pid):
+        """Las plataformas tuyas donde se puede ver hoy (suscripción o gratis)."""
+        return sorted(self._disponibles().get(pid, set()) & self.mis_plataformas)
+
+    def puedo_ver(self, pid):
+        """En tus plataformas o gratis."""
+        return bool(self.en_mis_plataformas(pid)) or self.es_gratis(pid)
+
     def poster(self, pid):
         datos = self.datos_tmdb.get(pid)
         return f"{POSTER_TMDB}{datos[5]}" if datos and datos[5] else None
@@ -694,6 +745,10 @@ class Recomendador:
             if op.get("decada") and (not anio or not op["decada"] <= anio < op["decada"] + 10):
                 continue
             if pais_buscado and sin_acentos(pais) != pais_buscado:
+                continue
+            if op.get("gratis") and not self.es_gratis(c):
+                continue
+            if op.get("hoy") and not self.puedo_ver(c):
                 continue
 
             # Nota de referencia: la de FilmAffinity si la hay; si no, la de TMDb rebajada

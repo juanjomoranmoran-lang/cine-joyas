@@ -68,7 +68,7 @@ Remove-Item -Force *.spec -ErrorAction SilentlyContinue
 # Los scripts que la aplicación lanza aparte (gestor, Wikidata, TMDb...) van dentro del .exe
 $scripts = @("gestor_descargas", "wikidata", "completar_tmdb", "completar_creditos",
              "completar_colecciones", "relaciones_wikidata", "jellyfin", "nube", "config",
-             "conectar_fa", "estrenos", "votar_fa", "completar_estilo")
+             "conectar_fa", "estrenos", "votar_fa", "completar_estilo", "donde_ver")
 $scripts += @("bandeja", "pystray._win32")
 if ($token -or $googleId) { $scripts += "clave_incluida" }
 

@@ -519,6 +519,8 @@ def completar_con_tmdb(bd):
     if toca("estrenos", DIAS_ESTRENOS):
         if lanzar("Estrenos recientes para la sección Sugerencias...", "estrenos"):
             apuntar(bd, "estrenos", hoy.isoformat())
+    # Dónde ver en España (JustWatch vía TMDb): una tanda, lo que falta o tiene más de 7 días
+    lanzar("Dónde ver cada película en España...", "donde_ver")
     if toca("relaciones", DIAS_RELACIONES):
         if lanzar("Secuelas, precuelas y remakes de Wikidata...", "relaciones_wikidata"):
             apuntar(bd, "relaciones", hoy.isoformat())

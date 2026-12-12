@@ -15,6 +15,21 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.4.0", [
+        "Dónde verla: en cada ficha, las plataformas de España donde está, separadas en "
+        "suscripción, gratis, alquiler y compra.",
+        "«Mis plataformas» en Ajustes: marca las que tienes y la casilla «Lo puedo ver hoy» "
+        "enseñará solo lo que está en ellas. Las tarjetas te dicen «En Filmin» cuando "
+        "está en una de las tuyas.",
+        "Lo gratuito, a la vista: «Gratis en RTVE Play» (o 3Cat, Plex, Pluto TV, Rakuten TV "
+        "con anuncios...) en tarjetas y fichas, la casilla «Gratis» para ver solo eso y, en "
+        "Sugerencias, «Gratis y para ti». «Lo puedo ver hoy» también cuenta lo gratuito.",
+        "Mis listas: crea tus propias listas («Ciclo Kurosawa», «Para Navidad»...), añade "
+        "películas desde la ficha o las tarjetas y mira cuántas llevas vistas. Están dentro "
+        "de «Me interesan».",
+        "Retos: una película de cada década, un clásico al mes, la filmografía de un "
+        "director, tu reto anual... con su progreso y propuestas para completarlos.",
+    ]),
     ("1.3.0", [
         "«Volver a ver» es mucho más larga y cambia cada vez que entras: reencuentros con "
         "películas que te gustaron hace años y segundas oportunidades para las que no.",

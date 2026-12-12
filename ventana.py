@@ -30,6 +30,9 @@ import completar_estilo
 import segundo_plano
 import novedades
 import mi_diario
+import donde_ver
+import listas
+import retos
 from progreso import PASOS, Progreso
 
 from recomendador import Recomendador, opciones_vacias, nota_corta, fecha_larga, sin_acentos
@@ -68,6 +71,8 @@ SECCIONES = [
 ]
 # Secciones donde se puede filtrar por década y país
 FILTRABLES = {"Recomendadas", "Documentales", "Series", "Mi Jellyfin"}
+# Secciones con la casilla «Lo puedo ver hoy» (solo lo que está en tus plataformas)
+CON_HOY = {"Recomendadas", "Documentales", "Series", "Volver a ver", "Me interesan"}
 # Secciones sin pestaña propia: se abren desde otro sitio y su pestaña solo se ve mientras estás en ellas
 SIN_PESTANA = {"Almas gemelas"}
 CLASICOS, ANTES_DE_CLASICOS = "clasicos", 1970
@@ -444,7 +449,29 @@ def main(page: ft.Page):
         if r.get("sinopsis"):
             columna.append(ft.Text(r["sinopsis"], color=TEXTO, size=12, max_lines=2,
                                    overflow=ft.TextOverflow.ELLIPSIS))
-        if r.get("plataformas"):
+        con_datos = estado.get("rec") and isinstance(r.get("id"), int) and r["id"] > 0
+        mias = estado["rec"].en_mis_plataformas(r["id"]) if con_datos else []
+        gratis, quizas = estado["rec"].gratis_en(r["id"]) if con_datos else ([], [])
+        if gratis and not mias:
+            columna.append(ft.Container(
+                content=ft.Row([ft.Icon(ft.Icons.PLAY_CIRCLE_OUTLINE, color=VERDE, size=16),
+                                ft.Text("Gratis en " + " y ".join(gratis[:2]), color=VERDE,
+                                        size=13, weight=ft.FontWeight.BOLD)],
+                               spacing=4, tight=True),
+                tooltip="Se puede ver sin pagar (a veces con anuncios)"))
+        elif mias:
+            columna.append(ft.Container(
+                content=ft.Row([ft.Icon(ft.Icons.PLAY_CIRCLE_OUTLINE, color=VERDE, size=16),
+                                ft.Text("En " + " y ".join(mias[:2]), color=VERDE, size=13,
+                                        weight=ft.FontWeight.BOLD)], spacing=4, tight=True),
+                tooltip="Está en tus plataformas: la puedes ver hoy"))
+            if gratis:
+                columna.append(ft.Text("También gratis en " + " y ".join(gratis[:2]),
+                                       color=VERDE, size=12))
+        elif quizas:
+            columna.append(ft.Text(", ".join(quizas[:2]) + " (puede que gratis)",
+                                   color=GRIS, size=12))
+        elif r.get("plataformas"):
             columna.append(ft.Text("Ver en: " + ", ".join(r["plataformas"][:3]),
                                    color=GRIS, size=12))
         if r.get("jellyfin"):
@@ -484,6 +511,7 @@ def main(page: ft.Page):
             estado["rec"].votar(r["id"], n)
             avisar_barra(f"Votada «{r['titulo']}» con un {n}.")
             enviar_votos_a_fa()
+            en_hilo(avisar_retos)
             # Se queda a la vista con tu nota, por si te has equivocado; desaparece al
             # volver a pintar la lista
             pintar_votada()
@@ -552,10 +580,16 @@ def main(page: ft.Page):
                 acciones.controls = [boton_me_interesa(lambda: marcar("interesa")),
                                      enlace("La he visto", la_he_visto),
                                      enlace("No me interesa", lambda e: marcar("descartar"))]
+            if con_marcas and con_marcas != "volver" and isinstance(r.get("id"), int):
+                acciones.controls.append(enlace("Añadir a lista…", lambda e: a_lista()))
             try:
                 acciones.update()
             except Exception:
                 pass
+
+        def a_lista():
+            acciones.controls = elegir_lista(r["id"], pintar_acciones)
+            acciones.update()
 
         pintar_acciones()
         if acciones.controls or con_marcas:
@@ -786,6 +820,7 @@ def main(page: ft.Page):
         if notas:
             izquierda.append(ft.Row(notas, spacing=10))
         izquierda.append(bloque_voto(pid, f))
+        izquierda.append(control_listas(pid))
         if f["historial"]:
             antes = ", ".join(str(h[0]) for h in f["historial"])
             izquierda.append(ft.Text(f"Antes le diste: {antes}", size=12, color=GRIS))
@@ -874,11 +909,7 @@ def main(page: ft.Page):
             partes = [{**p, "pie": pie_de(p, p.get("relacion"))} for p in grupo["peliculas"]]
             bloques.append(panel(tira(partes), grupo["nombre"]))
 
-        if f["donde"]:
-            bloques.append(panel(ft.Column(
-                [campo(modalidad, ", ".join(plataformas))
-                 for modalidad, plataformas in f["donde"].items()], spacing=6),
-                "Dónde verla"))
+        bloques.append(bloque_donde_ver(fa_id=pid))
 
         if f["palabras"]:
             piezas = []
@@ -985,6 +1016,7 @@ def main(page: ft.Page):
             izquierda.append(caja_nota(float(d["nota"]), f"TMDb · {miles(d['votos'])} votos",
                                        grande=True))
         izquierda.append(interesa_tmdb(-tmdb_id))
+        izquierda.append(control_listas(-tmdb_id))
         izquierda.append(ft.Text("Aún no está en tu base de datos: estos son los datos de TMDb.",
                                  size=12, color=GRIS))
         campos = [c for c in (
@@ -1009,9 +1041,7 @@ def main(page: ft.Page):
                     ft.Column(campos, spacing=10, expand=True)],
                    vertical_alignment=ft.CrossAxisAlignment.START, spacing=20),
         ], spacing=14))]
-        if d.get("plataformas"):
-            bloques.append(panel(campo("En plataforma", ", ".join(d["plataformas"])),
-                                 "Dónde verla"))
+        bloques.append(bloque_donde_ver(tmdb_id=tmdb_id))
         if d.get("recomendadas"):
             bloques.append(panel(tira([
                 {**p, "id": None, "pie": str(p["anio"] or ""),
@@ -2383,17 +2413,21 @@ def main(page: ft.Page):
 
     # ---------- filtros por década y país ----------
 
-    estado_filtros = {"decada": None, "pais": None, "antes_de": None, "joyas": None}
+    estado_filtros = {"decada": None, "pais": None, "antes_de": None, "joyas": None,
+                      "hoy": None, "gratis": None}
 
     def al_filtrar(clave, valor):
         estado_filtros[clave] = valor or None
         mostrar(estado["seccion"], vaciar_buscador=False)
 
     def quitar_filtros(e=None):
-        estado_filtros.update(decada=None, pais=None, antes_de=None, joyas=None)
+        estado_filtros.update(decada=None, pais=None, antes_de=None, joyas=None, hoy=None,
+                              gratis=None)
         filtro_decada.value = TODAS
         filtro_pais.value = TODOS
         filtro_joyas.value = False
+        filtro_hoy.value = False
+        filtro_gratis.value = False
         mostrar(estado["seccion"], vaciar_buscador=False)
 
     TODAS, TODOS = "todas", "todos"
@@ -2419,11 +2453,22 @@ def main(page: ft.Page):
         menu_height=420, options=[ft.DropdownOption(key=TODOS, text="Todos")],
         on_select=lambda e: al_filtrar(
             "pais", None if e.control.value == TODOS else e.control.value))
+    filtro_hoy = ft.Checkbox(
+        label="Lo puedo ver hoy", value=False, label_style=ft.TextStyle(size=13),
+        tooltip="Lo que está en tus plataformas (Ajustes > Mis plataformas) y lo que se "
+                "puede ver gratis",
+        on_change=lambda e: al_filtrar("hoy", bool(e.control.value)))
+    filtro_gratis = ft.Checkbox(
+        label="Gratis", value=False, label_style=ft.TextStyle(size=13),
+        tooltip="Solo lo que se puede ver sin pagar: RTVE Play, 3Cat, Plex, Pluto TV, "
+                "Rakuten TV con anuncios...",
+        on_change=lambda e: al_filtrar("gratis", bool(e.control.value)))
     quitar = enlace("Quitar filtros", quitar_filtros)
     barra_filtros = ft.Container(
         padding=ft.Padding(20, 10, 20, 0), visible=False,
-        content=ft.Row([filtro_decada, filtro_pais, filtro_joyas, quitar], spacing=14,
-                       vertical_alignment=ft.CrossAxisAlignment.CENTER))
+        content=ft.Row([filtro_decada, filtro_pais, filtro_joyas, filtro_hoy, filtro_gratis,
+                        quitar],
+                       spacing=14, vertical_alignment=ft.CrossAxisAlignment.CENTER))
 
     def rellenar_filtros(rec):
         """Las opciones salen de las películas que conozco."""
@@ -2447,6 +2492,10 @@ def main(page: ft.Page):
             partes.append(f"años {estado_filtros['decada']}")
         if estado_filtros["pais"]:
             partes.append(f"de {estado_filtros['pais']}")
+        if estado_filtros["hoy"]:
+            partes.append("lo que puedo ver hoy")
+        if estado_filtros["gratis"]:
+            partes.append("gratis")
         return " · solo " + " y ".join(partes) if partes else ""
     botones = ft.Row(spacing=0, wrap=True)
 
@@ -2588,10 +2637,28 @@ def main(page: ft.Page):
         rec = estado["rec"]
         op = opciones_vacias()
         op.update(dict(SECCIONES)[nombre])
-        barra_filtros.visible = nombre in FILTRABLES
-        quitar.visible = bool(filtros_activos())
+        barra_filtros.visible = nombre in FILTRABLES or nombre in CON_HOY
+        for control in (filtro_decada, filtro_pais, filtro_joyas):
+            control.visible = nombre in FILTRABLES
+        filtro_hoy.visible = nombre in CON_HOY
+        filtro_gratis.visible = nombre in CON_HOY
+        quitar.visible = bool(filtros_activos()) and nombre in FILTRABLES
         if nombre in FILTRABLES:
             op.update(filtros_activos())
+        op["gratis"] = nombre in CON_HOY and bool(estado_filtros["gratis"])
+        if nombre not in CON_HOY:
+            op["hoy"] = False
+        elif estado_filtros["hoy"]:
+            op["hoy"] = True
+            if not donde_ver.mis_plataformas():
+                lista.controls.append(panel(ft.Column([
+                    parrafo("Ahora salen solo las que se pueden ver gratis. Marca las "
+                            "plataformas que tienes para ver también lo que hay en ellas.",
+                            TEXTO, 14),
+                    selector_plataformas(lambda: None),
+                    ft.Row([boton_azul("Listo", ft.Icons.CHECK,
+                                       lambda: mostrar(nombre, vaciar_buscador=False))])],
+                    spacing=10), "Mis plataformas"))
 
         if op["almas"]:
             subtitulo.value = "De más a menos afín, según cómo puntúas lo que ellas adoran"
@@ -2717,6 +2784,9 @@ def main(page: ft.Page):
             saltar,
         ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER))
 
+        if periodo[1][:4] == str(date.today().year):
+            avisar_retos(rec)
+            lista.controls.append(bloque_tus_retos(rec))
         if not res["total"]:
             lista.controls.append(panel(parrafo(
                 f"No votaste nada en {nombre}." if periodo[0] == "anio" else
@@ -2836,10 +2906,424 @@ def main(page: ft.Page):
         estado["mas"] = elementos[POR_TANDA * 2:]
         lista.controls.extend(hacer(el) for el in elementos[:POR_TANDA * 2])
 
+    # ---------- dónde verla (donde_ver.py) ----------
+
+    def bloque_donde_ver(fa_id=None, tmdb_id=None):
+        """Panel «Dónde verla en España»: lo guardado al momento y, si falta o tiene más de
+        7 días, lo pide a TMDb en segundo plano y se vuelve a pintar. Sin enlaces fuera."""
+        hueco = ft.Container()
+        mias = donde_ver.mis_plataformas()
+
+        def pintar(datos, buscando=False):
+            filas = []
+            gratis, quizas = [], []
+            for modalidad, provs in (datos or {}).items():
+                for p in provs:
+                    g = donde_ver.gratuidad(p["nombre"], modalidad)
+                    visible = donde_ver.nombre_visible(p["nombre"])
+                    if g == "gratis" and visible not in gratis:
+                        gratis.append(visible)
+                    elif g == "quizas" and visible not in quizas + gratis:
+                        quizas.append(visible)
+            quizas = [q for q in quizas if q not in gratis]
+            if gratis:
+                filas.append(ft.Row([
+                    ft.Icon(ft.Icons.PLAY_CIRCLE_OUTLINE, color=VERDE, size=18),
+                    ft.Text("Gratis en " + ", ".join(gratis), size=14, color=VERDE,
+                            weight=ft.FontWeight.BOLD)], spacing=6))
+            if quizas:
+                filas.append(ft.Text(", ".join(quizas) + ": tiene una parte gratis y otra de "
+                                     "pago; puede que esta sea gratis.", size=12, color=GRIS))
+            for modalidad, provs in (datos or {}).items():
+                piezas = []
+                for p in provs:
+                    suya = donde_ver.canonica(p["nombre"]) in mias
+                    logo = (ft.Image(src=p["logo"], width=28, height=28, border_radius=6,
+                                     fit=ft.BoxFit.COVER, error_content=ft.Container())
+                            if p.get("logo") else None)
+                    piezas.append(ft.Container(
+                        padding=ft.Padding(4, 3, 10, 3), border_radius=8,
+                        border=ft.Border.all(2 if suya else 1, VERDE if suya else LINEA),
+                        tooltip="Está entre tus plataformas" if suya else None,
+                        content=ft.Row([x for x in (logo, ft.Text(
+                            p["nombre"].strip(), size=13, color=TEXTO,
+                            weight=ft.FontWeight.BOLD if suya else None)) if x],
+                            spacing=6, tight=True,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER)))
+                filas.append(ft.Row([
+                    ft.Text(modalidad, width=150, size=13, weight=ft.FontWeight.BOLD,
+                            color=ETIQUETA),
+                    ft.Row(piezas, wrap=True, spacing=8, run_spacing=6, expand=True)],
+                    vertical_alignment=ft.CrossAxisAlignment.START))
+            if not filas:
+                filas.append(cargando_texto("Mirando dónde verla...") if buscando else
+                             parrafo("Ahora mismo no está en ninguna plataforma en España.",
+                                     GRIS, 13))
+            filas.append(ft.Text("Datos de JustWatch", size=11, color=GRIS, italic=True))
+            hueco.content = panel(ft.Column(filas, spacing=8), "Dónde verla en España")
+            try:
+                hueco.update()
+            except Exception:
+                pass
+
+        datos, pedir = donde_ver.para_ficha(fa_id, tmdb_id)
+        pintar(datos, buscando=pedir and not datos)
+        if pedir:
+            def tarea():
+                nuevos = donde_ver.al_momento(fa_id, tmdb_id)
+                if nuevos is not None:
+                    pintar(nuevos)
+                    if estado["rec"] and fa_id:
+                        estado["rec"].recargar_plataformas()
+                elif not datos:
+                    pintar({})
+            en_hilo(tarea)
+        return hueco
+
+    def selector_plataformas(al_cambiar=None):
+        """Casillas de «Mis plataformas». Se guarda al momento."""
+        elegidas = donde_ver.mis_plataformas()
+        aviso = parrafo("", GRIS, 13)
+
+        def contar():
+            n = len(elegidas)
+            aviso.value = ("Ninguna marcada." if not n else
+                           f"{n} marcada{'s' if n != 1 else ''}: el filtro «Lo puedo ver hoy» "
+                           "enseña solo lo que está en ellas.")
+
+        def cambiar(nombre, si):
+            if si:
+                elegidas.add(nombre)
+            else:
+                elegidas.discard(nombre)
+            donde_ver.guardar_mis_plataformas(elegidas)
+            if estado["rec"]:
+                estado["rec"].recargar_plataformas()
+            contar()
+            aviso.update()
+            if al_cambiar:
+                al_cambiar()
+        casillas = [ft.Container(width=170, content=ft.Checkbox(
+                        label=nombre, value=nombre in elegidas,
+                        label_style=ft.TextStyle(size=13, color=TEXTO),
+                        on_change=lambda e, n=nombre: cambiar(n, bool(e.control.value))))
+                    for nombre, _ in donde_ver.PLATAFORMAS]
+        contar()
+        return ft.Column([ft.Row(casillas, wrap=True, spacing=4, run_spacing=0), aviso],
+                         spacing=6)
+
+    # ---------- listas propias (listas.py) ----------
+
+    def elegir_lista(pid, al_terminar):
+        """Controles para meter una película en una lista (o en una nueva)."""
+        ya = listas.listas_de(pid)
+        opciones = [ft.DropdownOption(key=str(l["id"]), text=l["nombre"])
+                    for l in listas.todas() if l["id"] not in ya]
+        nueva = ft.TextField(hint_text="Nueva lista", dense=True, width=190, text_size=13,
+                             bgcolor=PANEL, border_color=LINEA)
+
+        def anadir_a(lid, nombre):
+            listas.anadir(lid, pid)
+            avisar_barra(f"Añadida a «{nombre}».")
+            al_terminar()
+
+        def elegir(e):
+            lid = int(e.control.value)
+            anadir_a(lid, next(o.text for o in opciones if o.key == e.control.value))
+
+        def crear(e=None):
+            nombre = (nueva.value or "").strip()
+            if nombre:
+                anadir_a(listas.crear(nombre), nombre)
+        nueva.on_submit = crear
+        controles = []
+        if opciones:
+            controles.append(ft.Dropdown(label="Añadir a", width=220, dense=True,
+                                         text_size=13, options=opciones, on_select=elegir))
+        controles += [nueva, enlace("Crear y añadir", crear),
+                      enlace("Cancelar", lambda e: al_terminar())]
+        return controles
+
+    def control_listas(pid):
+        """En la ficha: en qué listas está y «Añadir a lista…»."""
+        caja = ft.Row(spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+        def pintar():
+            ya = listas.listas_de(pid)
+            nombres = [l["nombre"] for l in listas.todas() if l["id"] in ya]
+            caja.controls = []
+            if nombres:
+                caja.controls.append(ft.Text("En tus listas: " + ", ".join(nombres), size=12,
+                                             color=VERDE, weight=ft.FontWeight.BOLD))
+            caja.controls.append(enlace("Añadir a lista…", lambda e: abrir_selector()))
+            try:
+                caja.update()
+            except Exception:
+                pass
+
+        def abrir_selector():
+            caja.controls = elegir_lista(pid, pintar)
+            caja.update()
+        pintar()
+        return caja
+
+    def vista_interesan_cabecera(activa):
+        """Arriba de «Me interesan»: tu lista de siempre o tus listas propias."""
+        n = len(listas.todas())
+        piezas = []
+        for clave, texto in (("interesan", "Me interesan"),
+                             ("listas", f"Mis listas ({n})" if n else "Mis listas")):
+            if clave == activa:
+                piezas.append(ft.Text(texto, size=14, color=TEXTO, weight=ft.FontWeight.BOLD))
+            else:
+                piezas.append(enlace(texto, lambda e, c=clave: (
+                    estado.__setitem__("vista_interesan", c), mostrar("Me interesan")),
+                    tamano=14))
+        return ft.Row(piezas, spacing=18)
+
+    def pintar_mis_listas(rec):
+        todas = listas.todas()
+        subtitulo.value = (f"{len(todas)} listas tuyas" if len(todas) != 1 else "1 lista tuya") \
+            if todas else "Tus listas propias: ciclos, pendientes, temas..."
+        lista.controls.append(vista_interesan_cabecera("listas"))
+        nombre = ft.TextField(label="Nombre de la lista nueva", dense=True, width=300,
+                              text_size=13, bgcolor=PANEL, border_color=LINEA)
+        descripcion = ft.TextField(label="Descripción (opcional)", dense=True, width=360,
+                                   text_size=13, bgcolor=PANEL, border_color=LINEA)
+
+        def crear(e=None):
+            if (nombre.value or "").strip():
+                lid = listas.crear(nombre.value, descripcion.value)
+                ir(abrir_lista, lid)
+        nombre.on_submit = crear
+        lista.controls.append(ft.Row([nombre, descripcion,
+                                      boton_azul("Crear lista", ft.Icons.ADD, crear)],
+                                     spacing=10, wrap=True))
+        if not todas:
+            lista.controls.append(parrafo(
+                "Aún no tienes ninguna. Crea una aquí y añade películas desde su ficha o "
+                "desde cualquier tarjeta con «Añadir a lista…».", GRIS, 14))
+        for l in todas:
+            vistas, total, media = listas.progreso(l, rec.votos)
+            pie = f"vistas {vistas} de {total}" + (f" · tu media {nota_es(media)}"
+                                                   if media else "")
+            tira_l = tira([{**rec._fila(p), "pie": pie_de(rec._fila(p))}
+                           for p in l["ids"][:12]]) if l["ids"] else parrafo(
+                "Vacía por ahora.", GRIS, 13)
+            lista.controls.append(ft.Container(
+                bgcolor=PANEL, border=ft.Border.all(1, LINEA), padding=12, ink=True,
+                on_click=lambda e, i=l["id"]: ir(abrir_lista, i),
+                content=ft.Column([
+                    ft.Row([ft.Text(l["nombre"], size=17, weight=ft.FontWeight.BOLD,
+                                    color=AZUL, expand=True),
+                            ft.Text(pie, size=13, color=GRIS)]),
+                    *([ft.Text(l["descripcion"], size=13, color=TEXTO)]
+                      if l["descripcion"] else []),
+                    ft.ProgressBar(value=vistas / total if total else 0, height=6,
+                                   color=VERDE, bgcolor=LINEA, border_radius=3),
+                    tira_l], spacing=6)))
+
+    def abrir_lista(lid):
+        rec = estado["rec"]
+        l = listas.una(lid)
+        if not l:
+            pintar_vista([ft.Row([boton_volver()]), parrafo("Esta lista ya no existe.", GRIS)])
+            return
+        vistas, total, media = listas.progreso(l, rec.votos)
+        cabecera = ft.Column(spacing=6)
+
+        def pintar_cabecera():
+            cabecera.controls = [
+                ft.Row([ft.Text(l["nombre"], size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
+                        enlace("Renombrar", lambda e: editar()),
+                        enlace("Borrar la lista", lambda e: preguntar_borrar())],
+                       spacing=16, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                *([parrafo(l["descripcion"], TEXTO, 14)] if l["descripcion"] else []),
+                ft.Text(f"Vistas {vistas} de {total}" +
+                        (f" · tu media {nota_es(media)}" if media else ""), size=14,
+                        color=GRIS),
+                ft.ProgressBar(value=vistas / total if total else 0, height=8, width=420,
+                               color=VERDE, bgcolor=LINEA, border_radius=4),
+            ]
+            try:
+                cabecera.update()
+            except Exception:
+                pass
+
+        def editar():
+            campo_n = ft.TextField(value=l["nombre"], dense=True, width=300, text_size=14,
+                                   bgcolor=PANEL, border_color=LINEA)
+            campo_d = ft.TextField(value=l["descripcion"] or "", dense=True, width=420,
+                                   text_size=13, label="Descripción", bgcolor=PANEL,
+                                   border_color=LINEA)
+
+            def guardar(e=None):
+                listas.renombrar(lid, campo_n.value, campo_d.value or "")
+                abrir_lista(lid)
+            campo_n.on_submit = guardar
+            cabecera.controls = [ft.Row([campo_n, campo_d, boton_azul("Guardar", ft.Icons.CHECK,
+                                                                      guardar),
+                                         enlace("Cancelar", lambda e: pintar_cabecera())],
+                                        spacing=10, wrap=True)]
+            cabecera.update()
+
+        def preguntar_borrar():
+            cabecera.controls = [ft.Row([
+                ft.Text(f"¿Borrar «{l['nombre']}»? Las películas no se tocan, solo la lista.",
+                        size=14, color=TEXTO),
+                ft.Button("Sí, borrarla", on_click=lambda e: borrar(),
+                          style=ft.ButtonStyle(bgcolor=CAJA_TUYA, color="#ffffff")),
+                enlace("Cancelar", lambda e: pintar_cabecera())], spacing=14, wrap=True)]
+            cabecera.update()
+
+        def borrar():
+            listas.borrar(lid)
+            avisar_barra(f"Lista «{l['nombre']}» borrada.")
+            estado["vista_interesan"] = "listas"
+            estado["pila"].clear()
+            estado["actual"] = None
+            estado.pop("lista_guardada", None)
+            pintar_atras()
+            mostrar("Me interesan")
+
+        def mover(pid, paso):
+            listas.mover(lid, pid, paso)
+            abrir_lista(lid)
+
+        def quitar(pid):
+            listas.quitar(lid, pid)
+            abrir_lista(lid)
+
+        filas = []
+        for i, pid in enumerate(l["ids"]):
+            r = rec._fila(pid)
+            botones_orden = ft.Row([
+                ft.IconButton(ft.Icons.ARROW_UPWARD, icon_size=16, icon_color=AZUL,
+                              tooltip="Subir", disabled=i == 0,
+                              on_click=lambda e, p=pid: mover(p, -1)),
+                ft.IconButton(ft.Icons.ARROW_DOWNWARD, icon_size=16, icon_color=AZUL,
+                              tooltip="Bajar", disabled=i == len(l["ids"]) - 1,
+                              on_click=lambda e, p=pid: mover(p, 1)),
+                enlace("Quitar", lambda e, p=pid: quitar(p), tamano=12)], spacing=0,
+                tight=True)
+            derecha = (nota_con_fecha(r["tu_nota"], r.get("tu_fecha"))
+                       if r.get("tu_nota") is not None else ft.Text("sin ver", size=12,
+                                                                    color=GRIS))
+            filas.append(ft.Row([ft.Text(f"{i + 1}.", size=13, color=GRIS, width=28),
+                                 ft.Container(fila(r, derecha), expand=True), botones_orden],
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER))
+        pintar_cabecera()
+        pintar_vista([ft.Row([boton_volver()]), panel(cabecera),
+                      *(filas or [parrafo("Vacía por ahora. Añade películas desde su ficha o "
+                                          "desde cualquier tarjeta con «Añadir a lista…».",
+                                          GRIS, 14)])])
+
+    # ---------- retos (retos.py) ----------
+
+    def avisar_retos(rec=None):
+        """Si algún reto se acaba de completar, lo dice abajo, sin más."""
+        try:
+            hechos = retos.comprobar(rec or estado["rec"])
+        except Exception:
+            return
+        if hechos:
+            avisar_barra("Reto completado: " + ", ".join(hechos) + ".")
+
+    def barra_reto(r, ancho=320):
+        return ft.Row([
+            ft.ProgressBar(value=r["cuenta"] / r["objetivo"] if r["objetivo"] else 0,
+                           width=ancho, height=8, border_radius=4, bgcolor=LINEA,
+                           color=VERDE if r["completado"] else AZUL),
+            ft.Text("Completado" if r["completado"] else f"{r['cuenta']} de {r['objetivo']}",
+                    size=13, color=VERDE if r["completado"] else GRIS,
+                    weight=ft.FontWeight.BOLD if r["completado"] else None)],
+            spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+    def bloque_tus_retos(rec, solo=None):
+        """Panel pequeño para Sugerencias y el Diario."""
+        mios = retos.mis_retos(rec)
+        if solo:
+            mios = [r for r in mios if solo(r)]
+        filas = [ft.Row([ft.Text(r["titulo"], size=14, color=TEXTO, width=300),
+                         barra_reto(r, 220)], spacing=12) for r in mios[:4]]
+        if not filas:
+            filas = [parrafo("Aún no has aceptado ningún reto: una película de cada década, "
+                             "un clásico al mes, la filmografía de un director...", GRIS, 13)]
+        filas.append(enlace("Ver los retos", lambda e: ir(abrir_retos)))
+        return panel(ft.Column(filas, spacing=8), "Tus retos")
+
+    def abrir_retos():
+        rec = estado["rec"]
+        avisar_retos(rec)
+        bloques = [ft.Row([boton_volver()]),
+                   ft.Text("Retos", size=26, weight=ft.FontWeight.BOLD, color=TEXTO)]
+        guardados_ = retos.guardados()
+        for r in retos.mis_retos(rec):
+            st = guardados_[r["id"]]
+            props = [] if r["completado"] else retos.propuestas(rec, r["id"], st, 12)
+            contenido = [barra_reto(r, 420)]
+            if r["detalle"]:
+                contenido.append(parrafo(r["detalle"], GRIS, 13))
+            if r["hechas"]:
+                contenido.append(ft.Text("Ya cuentan", size=13, color=ETIQUETA,
+                                         weight=ft.FontWeight.BOLD))
+                contenido.append(tira([{**rec._fila(p), "pie": pie_de(rec._fila(p))}
+                                       for p in r["hechas"][:20]]))
+            if props:
+                contenido.append(ft.Text("Para avanzar", size=13, color=ETIQUETA,
+                                         weight=ft.FontWeight.BOLD))
+                contenido.append(tira([{**rec._fila(p), "pie": pie_de(rec._fila(p))}
+                                       for p in props]))
+            aceptado = fecha_larga(r["aceptado"]) if r.get("aceptado") else None
+            pie = [ft.Text(f"Aceptado el {aceptado}", size=12, color=GRIS)] if aceptado else []
+            pie.append(enlace("Abandonar el reto",
+                              lambda e, i=r["id"]: (retos.abandonar(i), abrir_retos()),
+                              tamano=12))
+            contenido.append(ft.Row(pie, spacing=16))
+            bloques.append(panel(ft.Column(contenido, spacing=8), r["titulo"]))
+
+        disponibles = retos.disponibles(rec)
+        if disponibles:
+            filas = []
+            for rid, nombre, texto, params in disponibles:
+                extra = []
+                if rid == "anual":
+                    eleccion = ft.Dropdown(
+                        width=120, dense=True, text_size=13, value=str(params["objetivo"]),
+                        options=[ft.DropdownOption(key=str(o), text=str(o))
+                                 for o in retos.OBJETIVOS_ANUALES])
+                    extra.append(eleccion)
+
+                    def aceptar_anual(e=None, c=eleccion, p=params):
+                        retos.aceptar(rec, "anual", {**p, "objetivo": int(c.value)})
+                        abrir_retos()
+                    accion = boton_azul("Aceptar", ft.Icons.FLAG, aceptar_anual)
+                    nombre = f"Reto anual {params['anio']}: películas"
+                else:
+                    accion = boton_azul(
+                        "Aceptar", ft.Icons.FLAG,
+                        lambda i=rid, p=params: (retos.aceptar(rec, i, p), abrir_retos()))
+                filas.append(ft.Row([
+                    ft.Column([ft.Text(nombre, size=15, weight=ft.FontWeight.BOLD,
+                                       color=TEXTO),
+                               ft.Text(texto, size=13, color=GRIS)], spacing=2, expand=True),
+                    *extra, accion], spacing=12,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER))
+            bloques.append(panel(ft.Column(filas, spacing=14), "Retos que puedes aceptar"))
+        pintar_vista(bloques)
+
     def pintar_volver(rec):
         """Volver a ver: arriba una segunda oportunidad destacada; debajo, reencuentros con
         segundas oportunidades intercaladas, sin fin y distintos en cada visita."""
         volver = rec.volver_a_ver()
+        if estado_filtros["hoy"] or estado_filtros["gratis"]:
+            vale = rec.es_gratis if estado_filtros["gratis"] else rec.puedo_ver
+            volver["lista"] = [v for v in volver["lista"] if vale(v["id"])]
+            if volver["destacada"] and not vale(volver["destacada"]["id"]):
+                volver["destacada"] = None
+            volver["reencuentros"] = sum(v["clase"] == "reencuentro" for v in volver["lista"])
+            volver["segundas"] = (sum(v["clase"] == "segunda" for v in volver["lista"])
+                                  + (1 if volver["destacada"] else 0))
         n_re, n_se = volver["reencuentros"], volver["segundas"]
         partes = []
         if n_re:
@@ -2912,8 +3396,21 @@ def main(page: ft.Page):
             "Retiradas de Volver a ver")])
 
     def pintar_me_interesan(rec):
+        if estado.get("vista_interesan") == "listas":
+            barra_filtros.visible = False
+            return pintar_mis_listas(rec)
+        lista.controls.append(vista_interesan_cabecera("interesan"))
         orden = estado.get("orden_interesan", "fecha")
         pelis = rec.me_interesan(orden)
+        if estado_filtros["hoy"] or estado_filtros["gratis"]:
+            vale = rec.es_gratis if estado_filtros["gratis"] else rec.puedo_ver
+            todas = len(pelis)
+            pelis = [r for r in pelis if isinstance(r.get("id"), int) and vale(r["id"])]
+            if todas and not pelis:
+                subtitulo.value = ("Ninguna de tu lista se puede ver gratis ahora"
+                                   if estado_filtros["gratis"] else
+                                   "Ninguna de tu lista se puede ver hoy")
+                return
         if not pelis:
             subtitulo.value = "Tu lista de películas que quieres ver pronto"
             lista.controls.append(ft.Text(
@@ -2993,6 +3490,39 @@ def main(page: ft.Page):
                 ft.Row([boton_azul("Listo", ft.Icons.CHECK, listo)])], spacing=10),
                 "¿Qué cine te gusta?")
             lista.controls.append(hueco)
+        elif not donde_ver.configuradas():
+            hueco_plat = ft.Container()
+
+            def listo_plat(e=None):
+                if not donde_ver.configuradas():
+                    donde_ver.guardar_mis_plataformas(set())   # no volver a preguntar
+                hueco_plat.visible = False
+                hueco_plat.update()
+            hueco_plat.content = panel(ft.Column([
+                parrafo("Si me dices qué plataformas tienes, te diré qué puedes ver hoy sin "
+                        "pagar aparte. Es opcional y se cambia en Ajustes.", GRIS, 13),
+                selector_plataformas(),
+                ft.Row([boton_azul("Listo", ft.Icons.CHECK, listo_plat),
+                        enlace("Ahora no", listo_plat)], spacing=16)], spacing=10),
+                "¿Qué plataformas tienes?")
+            lista.controls.append(hueco_plat)
+        avisar_retos(rec)
+        lista.controls.append(bloque_tus_retos(rec))
+
+        op_gratis = opciones_vacias()
+        op_gratis["gratis"] = True
+        gratis_para_ti = rec.recomendar(op_gratis, cuantas=40)
+        nuevas_g = [r for r in gratis_para_ti if r["id"] not in baraja.recientes]
+        gratis_para_ti = (nuevas_g if len(nuevas_g) >= 8 else gratis_para_ti)[:14]
+        if gratis_para_ti:
+            for r in gratis_para_ti:
+                g, _ = rec.gratis_en(r["id"])
+                r["pie"] = pie_de(r, " y ".join(g[:2]))
+            lista.controls.append(estanteria(
+                "Gratis y para ti", "Lo que mejor encaja contigo de lo que ahora se puede ver "
+                "sin pagar: RTVE Play, 3Cat, Plex, Rakuten TV con anuncios...",
+                gratis_para_ti))
+            baraja.apartar(r["id"] for r in gratis_para_ti)
 
         maratones = universos.maratones_para_ti(rec, 6)
         if maratones:
@@ -4498,6 +5028,12 @@ def main(page: ft.Page):
                 parrafo("Lo que marques pesa a favor en tus recomendaciones y en «Corrientes "
                         "para ti». Puedes cambiarlo cuando quieras.", GRIS, 13),
                 selector_preferidas()], spacing=10), "Tus géneros y corrientes favoritos"),
+            panel(ft.Column([
+                parrafo("Las plataformas que tienes contratadas o usas. Con ellas, la casilla "
+                        "«Lo puedo ver hoy» enseña solo lo que puedes ver sin pagar aparte, y "
+                        "las tarjetas te dicen «En Filmin» cuando está en una de las tuyas.",
+                        GRIS, 13),
+                selector_plataformas()], spacing=10), "Mis plataformas"),
             panel(panel_corrientes(), "Corrientes"),
             panel(ft.Column(([
                 parrafo("Cine Joyas ya trae su propia clave de TMDb. Pon aquí otra solo si "

@@ -15,7 +15,7 @@ import sys
 # indica al empaquetador con --hidden-import, para que vayan dentro del ejecutable).
 SCRIPTS = ("gestor_descargas", "wikidata", "completar_tmdb", "completar_creditos",
            "completar_colecciones", "relaciones_wikidata", "jellyfin", "nube", "config",
-           "conectar_fa", "estrenos", "votar_fa", "completar_estilo")
+           "conectar_fa", "estrenos", "votar_fa", "completar_estilo", "donde_ver")
 
 
 def main():
