@@ -67,10 +67,11 @@ ALMAS_MINIMO_COMUNES = 5      # películas en común necesarias para fiarse de s
 POSTER_TMDB = "https://image.tmdb.org/t/p/w342"
 FOTO_TMDB = "https://image.tmdb.org/t/p/w185"
 ROLES_ORDEN = ["Dirección", "Guion", "Obra original", "Música", "Fotografía", "Montaje",
-               "Producción", "Reparto"]
+               "Diseño de producción", "Vestuario", "Producción", "Reparto"]
 ROLES_RASGO = ("Guion", "Obra original", "Música", "Fotografía")   # además del reparto principal
 PESO_PREFERIDAS = 0.4     # empujón por cada género o corriente favorita que tenga (hasta dos)
 CUOTA_PREFERIDAS = 4      # y, como poco, una de cada 4 recomendaciones es de tus favoritos
+POR_QUE_SUGERENCIAS = 12  # estanterías «porque te gustó X» en Sugerencias
 MODOS = ("joyas", "volver", "almas", "series", "documentales")
 
 
@@ -586,6 +587,12 @@ class Recomendador:
         if c in self.mejor_motivo and self.mejor_motivo[c][0] >= MOTIVO_MINIMO:
             origen = self.mejor_motivo[c][1]
             razones.append(f"porque te gustó {self.fichas.get(origen, ('?',))[0]}")
+        pariente = (getattr(self, "familia", None) or {}).get(c)
+        if pariente and pariente[0] >= 0.15:
+            razones.append(f"de la familia de {self.fichas.get(pariente[1], ('?',))[0]}")
+        prima = (getattr(self, "estetica", None) or {}).get(c)
+        if prima and prima[1] and prima[0] >= 0.15:
+            razones.append(f"de estética parecida a {self.fichas.get(prima[1], ('?',))[0]}")
         if fuente == "FA":
             nota_txt = f"FA {nota_es(nota_fa)}"
             nota_txt += f" ({votos_fa:,} votos)".replace(",", ".") if votos_fa else ""
@@ -652,6 +659,8 @@ class Recomendador:
         base = set(solo) if libre else (set(self.fichas) | set(self.apoyos) | set(almas["apoyo"]))
         candidatas = base - set(self.votos) - self.marcadas()
         pais_buscado = sin_acentos(op.get("pais")) if op.get("pais") else None
+        familia = getattr(self, "familia", None)      # genealogia.familia_de_favoritas
+        estetica = getattr(self, "estetica", None)    # estilo.estetica_de_favoritas
         resultados = []
         for c in candidatas:
             titulo, anio, pais, tipo, nota_fa, votos_fa, directores = \
@@ -726,10 +735,16 @@ class Recomendador:
             favoritas = sorted((self.peso_preferidas.get(x, 1.0)
                                 for x in self.preferidas.intersection(propios)),
                                reverse=True)[:2] if self.preferidas else ()
+            # De la familia (árbol genealógico) de una que te gustó mucho: un empujón moderado
+            pariente = familia.get(c) if familia else None
+            # De estética parecida a una que te gustó mucho, y tus gustos visuales
+            prima = estetica.get(c) if estetica else None
             puntos = (PESO_CONTENIDO * contenido + PESO_PREFERIDAS * sum(favoritas)
                       + PESO_APOYOS * math.log1p(apoyo)
                       + PESO_ALMAS * math.log1p(apoyo_almas)
-                      + calidad + (0.3 if joya else 0) + epoca)
+                      + calidad + (0.3 if joya else 0) + epoca
+                      + (pariente[0] if pariente else 0)
+                      + (prima[0] if prima else 0))
 
             fans = almas["fans"].get(c)
             # Lo caro (explicaciones, textos) se prepara luego solo para las que se enseñan
@@ -778,10 +793,12 @@ class Recomendador:
             elegidas.append(r)
         return elegidas
 
-    def sugerencias(self):
-        """Estanterías de la sección Sugerencias: «porque te gustó X» (las tres o cuatro
-        favoritas tuyas que más recomendaciones arrastran, cambian cada día), lo que adoran
-        tus almas gemelas y los estrenos recientes que encajan con tu perfil."""
+    def sugerencias(self, azar=None, cuantos_porque=POR_QUE_SUGERENCIAS):
+        """Estanterías de la sección Sugerencias: «porque te gustó X» (una docena de tus
+        favoritas que arrastran recomendaciones, distintas cada vez que entras), lo que
+        adoran tus almas gemelas y los estrenos recientes que encajan con tu perfil.
+        azar: random.Random para elegirlas (por defecto, uno nuevo: cambian a cada visita)."""
+        azar = azar or random.Random()
         base = self.recomendar(opciones_vacias(), cuantas=600, variado=False)
 
         def variar(pelis, n, por_director=2):
@@ -811,12 +828,16 @@ class Recomendador:
                 grupos[motivo[1]].append(r)
         candidatos = sorted(
             (o for o, rs in grupos.items() if len(rs) >= 3),
-            key=lambda o: -sum(r["puntos"] for r in grupos[o][:5]))[:10]
-        azar = random.Random(date.today().isoformat())       # cambian cada día, no a cada clic
-        elegidos = sorted(azar.sample(candidatos, min(3, len(candidatos))),
-                          key=candidatos.index)
+            key=lambda o: -sum(r["puntos"] for r in grupos[o][:5]))[:60]
+        # Cada visita, otra selección: más probables las que más arrastran, pero todas
+        # pueden salir (sorteo ponderado por su posición)
+        pesos = {o: 1 / (1 + i / 8) for i, o in enumerate(candidatos)}
+        elegidos = sorted(candidatos, key=lambda o: -azar.random() ** (1 / pesos[o]))
+        elegidos = elegidos[:cuantos_porque + 4]
         porque = []
         for origen in elegidos:
+            if len(porque) == cuantos_porque:
+                break
             pelis = variar([r for r in grupos[origen] if r["id"] not in usadas], 10)
             if len(pelis) < 3:
                 continue
@@ -984,8 +1005,10 @@ class Recomendador:
         if not generos and generos_t:
             generos = [{"id": f"tmdbgen:{g}", "nombre": GENEROS_TMDB.get(g, g)}
                        for g in generos_t.split(", ")]
+        # Solo las traducidas: una palabra clave de TMDb en inglés no se enseña
         palabras = [{"id": f"palabra:{p}", "nombre": TRADUCCIONES.get(p, p)} for (p,) in bd.execute(
-            "SELECT palabra FROM tmdb_palabras WHERE fa_id = ?", (pid,))]
+            "SELECT palabra FROM tmdb_palabras WHERE fa_id = ?", (pid,))
+            if p in TRADUCCIONES]
 
         # Tu relación con la película
         tu_nota, tu_fecha = self.votos.get(pid, (None, None))
@@ -1385,11 +1408,23 @@ class Recomendador:
         return {
             "id": eid, "nombre": nombre, "total": len(ids), "vistas": vistas,
             "tu_media": media, "url": url, "tipo": tipo, "fa_id": fa_id,
-            "recomendadas": self.recomendar(opciones_vacias(), cuantas=40, solo=ids),
+            "recomendadas": self.recomendar(opciones_vacias(), cuantas=40,
+                                            solo=self._solo_peliculas(ids)),
             "vecinas": vecinas,
             "puentes": universos.puentes(self, eid, vecinas),
             "nombres_clave": universos.nombres_clave(self, eid),
         }
+
+    def _solo_peliculas(self, ids):
+        """De una corriente, lo que te falta son películas: fuera series, cortos y
+        videojuegos, salvo que la corriente sea casi toda de eso (una de series de TV)."""
+        def es_pelicula(p):
+            tipo = (self.fichas.get(p) or (None,) * 7)[3]
+            tipo_t = (self.datos_tmdb.get(p) or (None,) * 7)[3]
+            return (tipo not in TIPOS_EXCLUIDOS and tipo not in ("Mediometraje", "Concierto")
+                    and tipo_t != "serie" and "serie" not in (tipo or "").lower())
+        pelis = [p for p in ids if es_pelicula(p)]
+        return pelis if len(pelis) >= 10 or len(pelis) * 2 >= len(ids) else ids
 
     def _titulo_wikidata(self, pid):
         try:

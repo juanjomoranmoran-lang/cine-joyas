@@ -556,6 +556,29 @@ def tmdb_en_segundo_plano(bd):
     EN_SEGUNDO_PLANO.append(hilo)
 
 
+ESTILO = []                # el hilo que mide la huella de estilo (solo uno a la vez)
+MINUTOS_ESTILO = 40         # cada tanda de huellas, como mucho; luego, en la siguiente pasada
+
+
+def estilo_en_segundo_plano():
+    """Mide en segundo plano la huella de estilo de las películas que aún no la tienen
+    (luz y color de sus fotogramas, diseño de producción y vestuario): solo TMDb, a la
+    vez que FilmAffinity y sin sumarle peticiones. Una tanda por pasada, si no hay otra."""
+    if not config.token_tmdb() or any(h.is_alive() for h in ESTILO):
+        return
+    entorno = {k: v for k, v in os.environ.items() if k != "CINE_JOYAS_SALIDA"}
+
+    def tarea():
+        ejecutar(config.comando("completar_estilo", str(MINUTOS_ESTILO)),
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=entorno,
+                 **({"creationflags": subprocess.CREATE_NO_WINDOW}
+                    if os.name == "nt" else {}))
+    ESTILO.clear()
+    hilo = threading.Thread(target=tarea, daemon=True)
+    hilo.start()
+    ESTILO.append(hilo)
+
+
 def cerrojo():
     """Ocupa un puerto local mientras el gestor funciona: si ya está ocupado,
     es que hay otro gestor en marcha (en otra ventana o desde la aplicación).
@@ -708,6 +731,7 @@ def main():
             empezar_salida()
         primera_pasada = False
         AHORA.clear()
+        estilo_en_segundo_plano()
         if continuo:
             print("Modo continuo: sigo actualizando aunque se cierre la ventana.")
             bandeja.titulo("recopilando información en segundo plano")

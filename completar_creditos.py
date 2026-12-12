@@ -57,6 +57,10 @@ def rol_de(miembro):
         return "Producción"
     if trabajo in ("Editor",):
         return "Montaje"
+    if trabajo == "Production Design":
+        return "Diseño de producción"
+    if trabajo == "Costume Design":
+        return "Vestuario"
     return None
 
 

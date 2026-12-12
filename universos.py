@@ -208,7 +208,7 @@ def _es_serie(rec, pid):
     return tipo_t == "serie" or "serie" in (tipo or "").lower()
 
 
-def _clave_nombre(nombre):
+def _clave_persona(nombre):
     """«Jean-Pierre Melville» y «Jean Pierre Melville» son la misma persona."""
     return " ".join(R.sin_acentos(nombre).replace("-", " ").replace(".", " ").split())
 
@@ -221,7 +221,7 @@ def nombres_clave(rec, eid, cuantos=8):
     for pid in pelis:
         for d in (rec.fichas.get(pid, (None,) * 7)[6] or "").split(", "):
             if d:
-                clave = _clave_nombre(d)
+                clave = _clave_persona(d)
                 directores[clave] += 1
                 como_se_escribe.setdefault(clave, d)
     otros = Counter()
@@ -234,16 +234,16 @@ def nombres_clave(rec, eid, cuantos=8):
     for r in otros:
         nom = rec.nombres_etiquetas.get(r)
         if nom:
-            ids.setdefault(_clave_nombre(nom), int(r.split(":", 1)[1]))
+            ids.setdefault(_clave_persona(nom), int(r.split(":", 1)[1]))
     salida = [{"nombre": como_se_escribe[d], "persona": ids.get(d), "cuantas": n,
                "rol": "Dirección"}
               for d, n in directores.most_common(cuantos) if n >= 2]
-    ya = {_clave_nombre(s["nombre"]) for s in salida}
+    ya = {_clave_persona(s["nombre"]) for s in salida}
     for r, n in otros.most_common(cuantos * 2):
         nom = rec.nombres_etiquetas.get(r)
-        if n < 2 or not nom or _clave_nombre(nom) in ya:
+        if n < 2 or not nom or _clave_persona(nom) in ya:
             continue
-        ya.add(_clave_nombre(nom))
+        ya.add(_clave_persona(nom))
         salida.append({"nombre": nom, "persona": int(r.split(":", 1)[1]), "cuantas": n,
                        "rol": None})
         if len(salida) >= cuantos * 2:
@@ -321,53 +321,199 @@ def mapa(rec, tipos=("tema", "grupo")):
 
 
 # ---------- maratones ----------
+# Unas pocas películas para ver seguidas. El id de una maratón es el de una corriente
+# ('tema:150356', 'palabra:giallo', 'tmdbgen:Terror'), el de un director
+# ('director:Mario Bava') o el cruce de dos corrientes vecinas
+# ('cruce:tema:150356|tema:471512': las películas que son de las dos).
+
+MINIMO_MARATON = 3            # sin al menos 3 películas sin ver, no hay maratón
+TOPE_CRUCES = 3               # en «Maratones para ti», como mucho 3 cruces...
+TOPE_DIRECTORES = 1           # ...y un ciclo de director
+_DIRECTORES = {}
+NO_MARATON = FORMATOS | R.TIPOS_EXCLUIDOS     # ni cortos, ni videojuegos, ni videoclips
+
 
 def _clave_maraton(eid):
     return f"maraton:{eid}"
 
 
-def maraton(rec, eid, nueva=False, orden=None):
-    """Unas pocas películas de la corriente para verlas seguidas. Se guarda (en ajustes) para
-    que no cambie cada vez que entras; con nueva=True se monta otra.
-    orden: 'entrada' (de la más accesible a la más rara) o 'cronologico'.
-    -> {"orden", "peliculas": [fila + "vista"], "vistas": n} o None si no hay bastantes."""
+def partes_cruce(eid):
+    """Las dos corrientes de un cruce; la palabra clave, si la hay, en segundo lugar
+    («Giallo + Whodunit»)."""
+    return sorted(eid.split(":", 1)[1].split("|", 1), key=lambda p: p.startswith("palabra:"))
+
+
+def id_cruce(a, b):
+    return "cruce:" + "|".join(sorted((a, b)))
+
+
+def _por_director(rec):
+    """{director: set(películas)}; se rehace solo cuando cambian los datos."""
+    clave = id(rec.rasgos)
+    if _DIRECTORES.get("clave") != clave:
+        inverso = defaultdict(set)
+        for pid, (titulo, anio, pais, tipo, *_resto) in rec.fichas.items():
+            for d in (_resto[-1] or "").split(", "):
+                if d:
+                    inverso[d].add(pid)
+        _DIRECTORES.clear()
+        _DIRECTORES.update(clave=clave, inverso=dict(inverso))
+    return _DIRECTORES["inverso"]
+
+
+def miembros_maraton(rec, eid):
+    if eid.startswith("cruce:"):
+        a, b = partes_cruce(eid)
+        return miembros(rec, a) & miembros(rec, b)
+    if eid.startswith("director:"):
+        return set(_por_director(rec).get(eid.split(":", 1)[1], ()))
+    return miembros(rec, eid)
+
+
+def nombre_maraton(rec, eid):
+    if eid.startswith("cruce:"):
+        return " + ".join(nombre(rec, rasgo_de(p)) for p in partes_cruce(eid))
+    if eid.startswith("director:"):
+        return "Ciclo " + eid.split(":", 1)[1]
+    return nombre(rec, rasgo_de(eid))
+
+
+def corrientes_de(eid):
+    """Las corrientes que hay detrás de una maratón (para enlazar a su página)."""
+    if eid.startswith("cruce:"):
+        return partes_cruce(eid)
+    if eid.startswith("director:"):
+        return []
+    return [eid]
+
+
+def _sin_ver(rec, pelis, fuera=None):
+    """Las películas (no series, salvo que falten películas) que aún no has visto."""
+    fuera = rec.marcadas() if fuera is None else fuera
+    libres = {p for p in pelis - set(rec.votos) - fuera
+              if (rec.fichas.get(p) or (None,) * 7)[3] not in NO_MARATON}
+    solo_pelis = {p for p in libres if not _es_serie(rec, p)}
+    return solo_pelis if len(solo_pelis) >= MINIMO_MARATON else libres
+
+
+def _gusto(rec, rasgo):
+    """Cuánto te gusta una corriente según tus votos (sin el empujón de tus favoritas),
+    y si la marcaste como favorita."""
+    base = getattr(rec, "afinidad_votos", None) or rec.afinidad
+    return base.get(rasgo, 0.0), rasgo in getattr(rec, "preferidas", ())
+
+
+def _media(rec, pelis):
+    vistas = [rec.votos[p][0] for p in pelis if p in rec.votos]
+    return (sum(vistas) / len(vistas), len(vistas)) if vistas else (None, 0)
+
+
+def porque_maraton(rec, eid, pelis=None):
+    """Una o dos frases: por qué te propongo esta maratón."""
+    pelis = miembros_maraton(rec, eid) if pelis is None else pelis
+    media, vistas = _media(rec, pelis)
+    sobre = (f"les das un {R.nota_es(media)} de media (tu media general es "
+             f"{R.nota_es(rec.media)})" if media is not None and vistas >= 3 else None)
+    if eid.startswith("cruce:"):
+        a, b = (nombre(rec, rasgo_de(p)) for p in partes_cruce(eid))
+        favoritas = [nombre(rec, rasgo_de(p)) for p in partes_cruce(eid)
+                     if rasgo_de(p) in getattr(rec, "preferidas", ())]
+        texto = f"Donde se cruzan {a} y {b}: películas que son de las dos corrientes."
+        if favoritas:
+            texto += f" {' y '.join(favoritas)} {'está' if len(favoritas) == 1 else 'están'} " \
+                     "entre tus favoritas."
+        elif sobre:
+            texto += f" De las que has visto, {sobre}."
+        return texto
+    if eid.startswith("director:"):
+        quien = eid.split(":", 1)[1]
+        return (f"Has visto {vistas} de {quien} y {sobre}." if sobre else
+                f"Un ciclo de {quien}, de quien aún te queda mucho por ver.")
+    gusto, favorita = _gusto(rec, rasgo_de(eid))
+    if favorita and sobre:
+        return f"La marcaste entre tus favoritas y, de las que has visto, {sobre}."
+    if favorita:
+        return "La marcaste entre tus favoritas."
+    if sobre:
+        return f"De las que has visto, {sobre}."
+    return "Encaja con lo que sueles votar alto."
+
+
+def _elegir(rec, eid, pelis, quitar=(), cuantas=TAM_MARATON, ya=()):
+    """Las mejores para ti entre las que no has visto, con algo de azar entre las primeras
+    y como mucho una por director (salvo en un ciclo de director)."""
+    candidatas = rec.recomendar(R.opciones_vacias(), cuantas=30,
+                                solo=_sin_ver(rec, pelis) - set(quitar) - set(ya))
+    if not candidatas:
+        return []
+    mejores = candidatas[:12]
+    random.Random().shuffle(mejores)
+    ciclo = eid.startswith("director:")
+    directores = Counter(d for pid in ya
+                         for d in ((rec.fichas.get(pid) or (None,) * 7)[6] or "").split(", ")
+                         if d)
+    elegidas = []
+    for r in mejores + candidatas[12:]:
+        if not ciclo and any(directores[d] for d in r["directores"]):
+            continue
+        elegidas.append(r["id"])
+        for d in r["directores"]:
+            directores[d] += 1
+        if len(elegidas) == cuantas:
+            break
+    return elegidas
+
+
+def _leer_guardada(eid):
     try:
         guardada = json.loads(config.leer(_clave_maraton(eid)) or "null")
     except ValueError:
         guardada = None
-    if nueva or not guardada or not guardada.get("ids"):
-        pelis = miembros(rec, eid)
-        anteriores = set((guardada or {}).get("ids", [])) if nueva else set()
-        # Una maratón es de películas: las series solo entran si no hay bastantes películas
-        solo_pelis = {p for p in pelis if not _es_serie(rec, p)}
-        if len(solo_pelis) >= 3:
-            pelis = solo_pelis
-        candidatas = rec.recomendar(R.opciones_vacias(), cuantas=24, solo=pelis - anteriores)
-        if len(candidatas) < 3 and anteriores:          # se acabaron: vuelve a empezar
-            candidatas = rec.recomendar(R.opciones_vacias(), cuantas=24, solo=pelis)
-        if len(candidatas) < 3:
+    return guardada if isinstance(guardada, dict) and guardada.get("ids") else None
+
+
+def maraton(rec, eid, nueva=False, orden=None, cambiar=None, guardar=True, evitar=()):
+    """Unas pocas películas para verlas seguidas. Se guarda (en ajustes) para que no cambie
+    cada vez que entras; con nueva=True se monta otra; con cambiar=pid se sustituye solo esa.
+    evitar: películas que, al montarla por primera vez, mejor no repetir (las de otras
+    maratones de la misma estantería).
+    orden: 'entrada' (de la más conocida, la puerta de entrada, a la más rara) o
+    'cronologico'.
+    -> {"id", "nombre", "porque", "orden", "peliculas": [fila + "vista"], "vistas": n,
+        "corrientes": [ids]} o None si no hay bastantes."""
+    guardada = _leer_guardada(eid)
+    pelis = None
+    if nueva or not guardada:
+        pelis = miembros_maraton(rec, eid)
+        anteriores = set(guardada["ids"]) if (nueva and guardada) else set()
+        elegidas = _elegir(rec, eid, pelis, quitar=anteriores | set(evitar))
+        if len(elegidas) < TAM_MARATON and evitar:
+            elegidas = _elegir(rec, eid, pelis, quitar=anteriores)
+        if len(elegidas) < MINIMO_MARATON and anteriores:      # se acabaron: vuelve a empezar
+            elegidas = _elegir(rec, eid, pelis)
+        if len(elegidas) < MINIMO_MARATON:
             return None
-        azar = random.Random()
-        mejores = candidatas[:12]
-        azar.shuffle(mejores)
-        elegidas, directores = [], Counter()
-        for r in mejores + candidatas[12:]:          # como mucho una por director
-            if any(directores[d] for d in r["directores"]):
-                continue
-            elegidas.append(r["id"])
-            for d in r["directores"]:
-                directores[d] += 1
-            if len(elegidas) == TAM_MARATON:
-                break
-        guardada = {"ids": elegidas, "orden": orden or (guardada or {}).get("orden", "entrada")}
-    elif orden:
+        por_defecto = "cronologico" if eid.startswith("director:") else "entrada"
+        guardada = {"ids": elegidas,
+                    "orden": orden or (guardada or {}).get("orden", por_defecto)}
+    elif cambiar in guardada["ids"]:
+        pelis = miembros_maraton(rec, eid)
+        descartadas = set(guardada.get("descartadas", [])) | {cambiar}
+        resto = [p for p in guardada["ids"] if p != cambiar]
+        nueva_peli = _elegir(rec, eid, pelis, quitar=descartadas, cuantas=1, ya=resto)
+        if not nueva_peli:
+            return maraton(rec, eid, guardar=False)              # no hay otra: se queda igual
+        guardada["ids"] = [nueva_peli[0] if p == cambiar else p for p in guardada["ids"]]
+        guardada["descartadas"] = sorted(descartadas)[-40:]
+    if orden:
         guardada["orden"] = orden
-    config.guardar(_clave_maraton(eid), json.dumps(guardada))
+    if guardar:
+        config.guardar(_clave_maraton(eid), json.dumps(guardada))
 
     filas = []
     for pid in guardada["ids"]:
         f = rec._fila(pid)
-        f["vista"] = pid in rec.votos
+        f["vista"] = pid in rec.votos or rec.marca(pid) == "vista"
         datos = rec.fichas.get(pid) or (None,) * 7
         t = rec.datos_tmdb.get(pid) or (None,) * 7
         f["_conocida"] = datos[5] or (t[2] or 0) * 3       # votos FA (o TMDb, que son menos)
@@ -377,14 +523,151 @@ def maraton(rec, eid, nueva=False, orden=None):
     else:
         filas.sort(key=lambda f: -(f["_conocida"] or 0))
     for i, f in enumerate(filas, 1):
+        f["numero"] = i
         partes = [f"{i}.", str(f["anio"]) if f["anio"] else None]
-        if f["tu_nota"] is None and f["vista"]:
-            partes.append("· vista")
         if f["tu_nota"] is not None:
             partes.append(f"· tu nota {R.nota_corta(f['tu_nota'])}")
+        elif f["vista"]:
+            partes.append("· vista")
         f["pie"] = " ".join(p for p in partes if p)
-    return {"orden": guardada["orden"], "peliculas": filas,
-            "vistas": sum(1 for f in filas if f["vista"])}
+    return {"id": eid, "nombre": nombre_maraton(rec, eid),
+            "porque": porque_maraton(rec, eid, pelis),
+            "orden": guardada["orden"], "peliculas": filas,
+            "vistas": sum(1 for f in filas if f["vista"]),
+            "corrientes": corrientes_de(eid)}
+
+
+def cruces(rec, eid, cuantos=3, lista_vecinas=None):
+    """Las corrientes vecinas con las que esta da para una maratón cruzada:
+    [{id (de la maratón), nombre, faltan}]."""
+    if eid.startswith(("cruce:", "director:")):
+        return []
+    propias = miembros(rec, eid)
+    fuera = rec.marcadas()
+    if lista_vecinas is None:
+        lista_vecinas = vecinas(rec, eid, 8, propias, ("tema", "grupo", "palabra"))
+    salida = []
+    for v in lista_vecinas:
+        if v["id"].startswith("tmdbgen:") or v["total"] > 0.04 * _INDICE["total"]:
+            continue                     # cruzar con algo muy amplio («Crimen») no dice nada
+        faltan = len(_sin_ver(rec, propias & miembros(rec, v["id"]), fuera))
+        if faltan >= TAM_MARATON:
+            salida.append({"id": id_cruce(eid, v["id"]), "nombre": v["nombre"],
+                           "faltan": faltan})
+            if len(salida) == cuantos:
+                break
+    return salida
+
+
+def maratones_para_ti(rec, cuantas=8):
+    """Las maratones que más encajan contigo: de tus corrientes favoritas y de las que mejor
+    votas, algunos cruces entre dos corrientes vecinas y, si lo hay, el ciclo de un director
+    que te gusta del que aún te queda mucho por ver. Nunca de un género amplio.
+    -> [maratón (como maraton())]"""
+    inv = indice(rec)
+    fuera = rec.marcadas()
+    total = _INDICE["total"]
+    puntuadas = []
+    for r, pelis in inv.items():
+        tipo = r.split(":", 1)[0]
+        if (tipo == "genero" or len(pelis) < MINIMO_PELICULAS or _generico(r, len(pelis))
+                or not _legible(r)):
+            continue
+        gusto, favorita = _gusto(rec, r)
+        if gusto <= 0 and not favorita:
+            continue
+        faltan = len(_sin_ver(rec, pelis, fuera))
+        if faltan < TAM_MARATON:
+            continue
+        # Lo que más pesa son tus votos; marcarla como favorita suma, y los temas y grupos
+        # de FilmAffinity dicen más que una palabra clave suelta
+        peso = 1.0 if tipo in ("tema", "grupo") else 0.6
+        puntos = peso * (gusto + (0.8 if favorita else 0)) + 0.05 * math.log1p(faltan)
+        puntuadas.append((puntos, r))
+    puntuadas.sort(reverse=True)
+
+    # Las corrientes, sin repetir la misma con dos nombres y con pocas palabras clave
+    sueltas, vistos, palabras = [], set(), 0
+    for puntos, r in puntuadas:
+        clave = _clave_nombre(nombre(rec, r))
+        if _repetida(clave, vistos):
+            continue
+        if r.startswith("palabra:"):
+            if palabras == 2:
+                continue
+            palabras += 1
+        vistos.add(clave)
+        sueltas.append((puntos, eid_de(r)))
+        if len(sueltas) == cuantas + 4:
+            break
+
+    # Cruces: dos corrientes que se tocan (vecinas, o dos de las tuyas que comparten
+    # películas), las dos a tu gusto y concretas: «Neo-noir + Crimen» dice poco
+    puntos_de = {eid_de(r): p for p, r in puntuadas}
+    candidatos = {}
+    arriba = [e for _, e in sueltas[:10]]
+    for i, eid in enumerate(arriba[:8]):
+        otras = [c["id"] for c in cruces(rec, eid, 5)]
+        otras += [id_cruce(eid, o) for o in arriba[i + 1:]
+                  if len(_sin_ver(rec, miembros(rec, eid) & miembros(rec, o), fuera))
+                  >= TAM_MARATON]
+        for cid in otras:
+            if cid in candidatos:
+                continue
+            a, b = partes_cruce(cid)
+            puntos = []
+            for parte in (a, b):
+                gusto, favorita = _gusto(rec, rasgo_de(parte))
+                tam = len(miembros(rec, parte))
+                if (gusto < 0 and not favorita) or tam > 0.04 * total:
+                    break
+                puntos.append(puntos_de.get(parte, gusto + (0.8 if favorita else 0))
+                              - (0.3 if tam > 0.02 * total else 0))
+            else:
+                candidatos[cid] = sum(puntos) / 2
+    cruzadas, usadas = [], Counter()
+    for cid, puntos in sorted(candidatos.items(), key=lambda x: -x[1]):
+        a, b = partes_cruce(cid)
+        if usadas[a] or usadas[b]:           # cada corriente, en un solo cruce
+            continue
+        usadas.update((a, b))
+        cruzadas.append((puntos, cid))
+
+    # Un ciclo de director: el que mejor votas con al menos 3 vistas y 5 sin ver
+    directores = []
+    base = getattr(rec, "afinidad_votos", None) or rec.afinidad
+    por_director = _por_director(rec)
+    for r, gusto in base.items():
+        if not r.startswith("director:") or gusto <= 0.5:
+            continue
+        pelis = {p for p in por_director.get(r.split(":", 1)[1], ())
+                 if (rec.fichas.get(p) or (None,) * 7)[3] not in NO_MARATON
+                 and not _es_serie(rec, p)}
+        if _media(rec, pelis)[1] >= 3 and len(_sin_ver(rec, pelis, fuera)) >= TAM_MARATON:
+            directores.append((gusto, r))
+    directores.sort(reverse=True)
+
+    # Mezcla: las corrientes por delante, un cruce en el segundo puesto y el resto repartido
+    orden = [e for _, e in sueltas]
+    extra_ = [e for _, e in sorted(cruzadas, reverse=True)[:TOPE_CRUCES]]
+    extra_ += [e for _, e in directores[:TOPE_DIRECTORES]]
+    for i, e in enumerate(extra_):
+        orden.insert(min(1 + 2 * i, len(orden)), e)
+    salida, usadas_pelis = [], set()
+    reserva = [e for _, e in directores[TOPE_DIRECTORES:TOPE_DIRECTORES + 3]]
+    for eid in orden:
+        m = maraton(rec, eid, evitar=usadas_pelis)
+        if m and len(m["peliculas"]) < TAM_MARATON and not m["vistas"]:
+            m = None                          # en la estantería, solo maratones completas
+        while not m and eid.startswith("director:") and reserva:
+            eid = reserva.pop(0)             # si no da para ciclo, el siguiente director
+            m = maraton(rec, eid, evitar=usadas_pelis)
+        if m:
+            salida.append(m)
+            usadas_pelis.update(f["id"] for f in m["peliculas"])
+        if len(salida) == cuantas:
+            break
+    return salida
 
 
 # ---------- corrientes que descarga el gestor ----------
@@ -463,11 +746,32 @@ GENEROS = ["Drama", "Comedia", "Suspense", "Terror", "Crimen", "Misterio", "Cien
 NOMBRE_GENERO = {"Suspense": "Suspense / thriller"}   # TMDb en español llama así al thriller
 
 
+# Más corrientes y temas que conviene ofrecer aunque el gestor no los descargue enteros:
+# temas de FilmAffinity (llegan con la ficha de cada película) y palabras clave de TMDb
+# («Cine negro» es un género de FilmAffinity que el recomendador no usa como rasgo)
+OTRAS_CORRIENTES = [
+    ("palabra:film noir", "Cine negro"), ("tema:124690", "Policíaco"),
+    ("tema:959297", "Mafia"), ("tema:938448", "Robos & Atracos"),
+    ("tema:405147", "Espionaje"), ("tema:997718", "Comedia negra"),
+    ("tema:333692", "Sátira"), ("tema:135598", "Thriller psicológico"),
+    ("tema:485586", "Cine independiente USA"), ("tema:416484", "Cine experimental"),
+    ("tema:728806", "Cine mudo"), ("palabra:pre-code", "Pre-code"),
+    ("palabra:jidaigeki", "Jidaigeki"), ("palabra:wuxia", "Wuxia"),
+    ("palabra:kaiju", "Kaiju"), ("palabra:yakuza", "Yakuza"),
+    ("tema:458310", "Artes marciales"), ("tema:307350", "Road movie"),
+    ("tema:212308", "Distopía"), ("tema:874320", "Cyberpunk"),
+    ("tema:856770", "Slasher"), ("tema:344682", "Vampiros"),
+    ("tema:173777", "Zombis"), ("tema:696548", "Gore"),
+]
+
+
 def opciones_preferidas():
     """[(grupo, [(rasgo, nombre)])] para el selector."""
     corrientes = [(f"{t}:{i}", n) for t, i, n in todas_las_corrientes()]
+    ya = {r for r, _ in corrientes}
     return [("Géneros", [(f"genero:{g}", NOMBRE_GENERO.get(g, g)) for g in GENEROS]),
-            ("Corrientes", corrientes)]
+            ("Corrientes", corrientes),
+            ("Más corrientes y temas", [(r, n) for r, n in OTRAS_CORRIENTES if r not in ya])]
 
 
 def preguntadas():
