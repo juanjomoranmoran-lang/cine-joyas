@@ -512,13 +512,58 @@ def main(page: ft.Page):
             else:
                 estado_txt.value = ("Conecta tu Google Drive para traer la copia que hace "
                                     "Kinora en tu ordenador.")
-                botones.controls = [ft.FilledButton("Conectar con Google", icon=ft.Icons.LOGIN,
-                                                    on_click=lambda e: conectar())]
+                botones.controls = [
+                    ft.FilledButton("Conectar con Google", icon=ft.Icons.LOGIN,
+                                    on_click=lambda e: conectar()),
+                    ft.TextButton("Tengo un QR del ordenador", icon=ft.Icons.QR_CODE_2,
+                                  on_click=lambda e: pedir_codigo())]
+                estado_txt.value += (" O, en Kinora del ordenador, Copia en Google Drive > "
+                                     "«Enlazar el móvil (QR)», y apunta la cámara al código.")
 
         pintar_nube()
         estado["pintar_nube"] = pintar_nube
         return panel(ft.Column([texto("Tu ordenador y el móvil", 16, peso="semi"),
                                 estado_txt, botones], spacing=10))
+
+    def enlazar(codigo):
+        """Conecta con el permiso del QR del ordenador (plan B si Google no deja iniciar
+        sesión en el móvil)."""
+        import movil_nube
+        aviso("Enlazando con tu ordenador...")
+
+        def tarea():
+            try:
+                cuenta = movil_nube.enlazar(codigo)
+                aviso(f"Enlazado{f' con {cuenta}' if cuenta else ''}. Traigo tus datos...")
+                sincronizar()
+            except Exception as error:
+                aviso(str(error) or "No se ha podido enlazar.")
+        en_hilo(tarea)
+
+    def pedir_codigo():
+        """Si la cámara no abre Kinora sola: pegar aquí el enlace que da el QR."""
+        caja = ft.TextField(hint_text="kinora://enlazar?c=...", multiline=True, max_lines=3,
+                            text_size=13)
+
+        def aceptar(e):
+            page.pop_dialog()
+            if (caja.value or "").strip():
+                enlazar(caja.value)
+        page.show_dialog(ft.AlertDialog(
+            title=texto("Enlazar con el ordenador", 17, peso="semi"),
+            content=ft.Column([texto("Lo normal es apuntar la cámara al QR y tocar el aviso: "
+                                     "Kinora se abre y se enlaza solo. Si no, copia aquí el "
+                                     "texto que lee la cámara.", 13, C["GRIS"]), caja],
+                              tight=True, spacing=10),
+            actions=[ft.TextButton("Cancelar", on_click=lambda e: page.pop_dialog()),
+                     ft.FilledButton("Enlazar", on_click=aceptar)]))
+
+    def ruta_enlace(ruta):
+        """Kinora abierto desde el QR (kinora://enlazar?c=...): Flet lo entrega como ruta."""
+        if ruta and "c=" in ruta:          # «/enlazar?c=...» o «/?c=...», según Flet
+            enlazar(ruta)
+            return True
+        return False
 
     def conectar():
         import movil_nube
@@ -823,6 +868,11 @@ def main(page: ft.Page):
         cerrar_vista()
     page.on_view_pop = al_volver
 
+    def al_cambiar_ruta(e):              # enlace kinora:// con la app ya abierta
+        if ruta_enlace(getattr(e, "route", "") or page.route):
+            page.route = "/"
+    page.on_route_change = al_cambiar_ruta
+
     # ---------- arranque ----------
 
     def cargar_recomendador():
@@ -847,7 +897,9 @@ def main(page: ft.Page):
         except Exception as error:
             print("recomendador:", repr(error))
     mostrar()
-    if estado["rec"] and not CAPTURAS:
+    if ruta_enlace(page.route):          # abierta desde el QR del ordenador
+        pass
+    elif estado["rec"] and not CAPTURAS:
         try:
             import movil_nube
             if movil_nube.conectado():

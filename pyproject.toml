@@ -75,6 +75,12 @@ exclude = [
 adaptive_icon_background = "#0B0B0C"
 # Un solo APK para todos los móviles (más grande, pero se comparte y se instala sin pensar)
 split_per_abi = false
+# Plan B para conectar con Drive: el QR de «Enlazar el móvil» del ordenador lleva un
+# enlace kinora://enlazar?c=..., que la cámara abre en Kinora
+[tool.flet.android.deep_linking]
+scheme = "kinora"
+host = "enlazar"
+
 # INTERNET ya va por defecto en flet build; se deja escrito para que se vea
 [tool.flet.android.permission]
 "android.permission.INTERNET" = true

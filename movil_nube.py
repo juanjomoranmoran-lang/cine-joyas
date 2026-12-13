@@ -156,6 +156,12 @@ def conectar(abrir_url, avisar=None):
         raise
 
 
+def enlazar(codigo):
+    """Conecta el móvil con el permiso que muestra el ordenador en un QR («Enlazar
+    móvil»), sin iniciar sesión en Google aquí. Devuelve el correo."""
+    return _con_textos_claros(nube.enlazar, codigo)
+
+
 def desconectar(revocar=True):
     """Olvida la cuenta en el móvil. Con revocar, además retira el permiso en Google
     (si el permiso se compartió con el ordenador, allí también dejaría de valer)."""

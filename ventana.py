@@ -2558,6 +2558,48 @@ def main(page: ft.Page):
             nube.desconectar()
             pintar("Cuenta desconectada en este equipo. Las copias siguen en tu Drive.")
 
+        def enlazar_movil():
+            """Un QR para conectar Kinora del móvil a este mismo Drive sin iniciar sesión
+            allí. Se esconde solo a los dos minutos."""
+            import io
+            import qrcode
+            try:
+                enlace_qr = nube.enlace_movil()
+            except Exception as error:
+                pintar(str(error))
+                return
+            qr = qrcode.QRCode(border=2, box_size=8,
+                               error_correction=qrcode.constants.ERROR_CORRECT_M)
+            qr.add_data(enlace_qr)
+            qr.make(fit=True)
+            imagen = io.BytesIO()
+            qr.make_image(fill_color="black", back_color="white").save(imagen, format="PNG")
+            marca = object()
+            estado["qr_movil"] = marca
+            cuerpo.controls = [
+                ft.Text("Enlazar el móvil", size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
+                ft.Text("Con Kinora ya instalado en el móvil, apunta la cámara a este código "
+                        "y toca el aviso para abrirlo en Kinora. El móvil usará tu Drive sin "
+                        "pedirte que inicies sesión en Google.", size=14, color=TEXTO),
+                ft.Container(ft.Image(src=imagen.getvalue(), width=300, height=300),
+                             bgcolor="#FFFFFF", padding=10, border_radius=12,
+                             alignment=ft.Alignment.CENTER),
+                ft.Text("Este código da acceso a la copia de Kinora en tu Drive: no lo "
+                        "fotografíes ni lo enseñes. Se esconde solo en dos minutos.",
+                        size=13, color=GRIS),
+                ft.Row([enlace("Ya está, esconder el código", lambda e: pintar())])]
+            cuerpo.update()
+
+            def esconder():
+                time.sleep(120)
+                if estado.get("qr_movil") is marca:
+                    estado["qr_movil"] = None
+                    try:
+                        pintar()
+                    except Exception:
+                        pass
+            en_hilo(esconder)
+
         def recargar_sin_mover():
             anterior = estado["rec"]
             estado["rec"] = Recomendador()
@@ -2579,6 +2621,7 @@ def main(page: ft.Page):
                 pass
 
         def pintar(texto="", confirmar=False):
+            estado["qr_movil"] = None
             aviso.value = texto
             barra_progreso.visible = False
             controles = [ft.Text("Copia en Google Drive", size=26, weight=ft.FontWeight.BOLD,
@@ -2618,9 +2661,10 @@ def main(page: ft.Page):
                         vertical_alignment=ft.CrossAxisAlignment.CENTER))
                 else:
                     controles.append(ft.Row([
+                        enlace("Enlazar el móvil (QR)", lambda e: enlazar_movil()),
                         enlace("Restaurar la copia en este equipo", lambda e: restaurar()),
                         enlace("Desconectar la cuenta", lambda e: desconectar())],
-                        spacing=24))
+                        spacing=24, wrap=True))
                 en_hilo(leer_copia)
             controles += [aviso, barra_progreso]
             cuerpo.controls = controles

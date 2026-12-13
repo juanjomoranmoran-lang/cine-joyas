@@ -209,9 +209,57 @@ def conectar(avisar=_nada, abrir=None):
     return cuenta()
 
 
+# ---------- enlazar el móvil con un QR (sin iniciar sesión en el móvil) ----------
+
+ESQUEMA_ENLACE = "kinora://enlazar?c="
+
+
+def codigo_enlace():
+    """El permiso de Google de este equipo, empaquetado para pasarlo al móvil en un QR.
+    Solo da acceso a la carpeta oculta de Kinora en tu Drive (drive.appdata)."""
+    datos = _leer_token()
+    if not datos or not datos.get("refresh_token"):
+        raise ErrorNube("Primero conecta tu cuenta de Google en este equipo.")
+    carga = json.dumps({"v": 1, "r": datos["refresh_token"], "e": datos.get("correo")},
+                       separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(carga).decode().rstrip("=")
+
+
+def enlace_movil():
+    return ESQUEMA_ENLACE + codigo_enlace()
+
+
+def enlazar(codigo):
+    """Guarda en este equipo el permiso que trae un QR de «Enlazar móvil» y comprueba que
+    Google lo acepta. Admite el enlace entero (kinora://enlazar?c=...) o solo el código."""
+    codigo = (codigo or "").strip()
+    if "c=" in codigo:
+        codigo = codigo.split("c=", 1)[1].split("&", 1)[0]
+    try:
+        carga = json.loads(base64.urlsafe_b64decode(codigo + "=" * (-len(codigo) % 4)))
+        permiso = carga["r"]
+    except Exception:
+        raise ErrorNube("Ese código de enlace no es válido. Vuelve a mostrar el QR en el "
+                        "ordenador.")
+    anterior = _leer_token()
+    _guardar_token({"refresh_token": permiso, "access_token": "", "caduca": 0,
+                    "correo": carga.get("e"), "enlazado": True})
+    try:
+        Drive()._acceso()
+    except Exception:
+        if anterior:
+            _guardar_token(anterior)
+        else:
+            RUTA_TOKEN.unlink(missing_ok=True)
+        raise
+    return cuenta()
+
+
 def desconectar():
     datos = _leer_token()
-    if datos:
+    # Un equipo enlazado con QR comparte el permiso del ordenador: retirarlo en Google
+    # dejaría también al ordenador sin copia. Ahí solo se olvida.
+    if datos and not datos.get("enlazado"):
         try:
             requests.post("https://oauth2.googleapis.com/revoke",
                           data={"token": datos["refresh_token"]}, timeout=15)
