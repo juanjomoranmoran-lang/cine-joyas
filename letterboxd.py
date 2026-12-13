@@ -202,6 +202,81 @@ def diferencias(entradas, ruta=config.RUTA_BD):
     return {"faltan_en_fa": faltan, "notas_distintas": distintas, "sin_casar": sin_casar}
 
 
+# ---------- propuestas para FA (la ventana las enseña; el usuario decide) ----------
+
+ESQUEMA = """
+CREATE TABLE IF NOT EXISTS letterboxd_propuestas (
+    fa_id INTEGER PRIMARY KEY, nota_lb INTEGER, nota_fa INTEGER, visto TEXT,
+    titulo TEXT, estado TEXT DEFAULT 'nueva', fecha TEXT);
+"""
+AJUSTE_USUARIO = "letterboxd_usuario"
+AJUSTE_RSS = "letterboxd_rss_leido"      # fecha de la última lectura del RSS
+CADA_HORAS = 3
+
+
+def guardar_propuestas(dif, ruta=config.RUTA_BD):
+    """Guarda lo que falta o difiere en FA. No repite lo que el usuario ya aceptó o
+    descartó con la misma nota."""
+    bd = config.conectar(ruta)
+    try:
+        bd.executescript(ESQUEMA)
+        nuevas = 0
+        for e in dif["faltan_en_fa"] + dif["notas_distintas"]:
+            previa = bd.execute("SELECT nota_lb, estado FROM letterboxd_propuestas WHERE fa_id = ?",
+                                (e["fa_id"],)).fetchone()
+            if previa and previa[0] == e["nota10"]:
+                continue
+            bd.execute("INSERT OR REPLACE INTO letterboxd_propuestas VALUES (?,?,?,?,?,'nueva',?)",
+                       (e["fa_id"], e["nota10"], e.get("nota_fa"), e.get("visto") or e.get("fecha"),
+                        e.get("titulo"), date.today().isoformat()))
+            nuevas += 1
+        bd.commit()
+        return nuevas
+    finally:
+        bd.close()
+
+
+def propuestas(ruta=config.RUTA_BD):
+    bd = config.conectar(ruta)
+    try:
+        bd.executescript(ESQUEMA)
+        return bd.execute("SELECT fa_id, titulo, nota_lb, nota_fa, visto FROM letterboxd_propuestas "
+                          "WHERE estado = 'nueva' ORDER BY visto DESC").fetchall()
+    finally:
+        bd.close()
+
+
+def resolver(fa_ids, aceptar, ruta=config.RUTA_BD):
+    """Marca propuestas como aceptadas o descartadas. Las aceptadas devuelven
+    {fa_id: nota} para pasárselo tal cual a pedir_votos_fa (ayudante votar_fa)."""
+    bd = config.conectar(ruta)
+    try:
+        marcas = ",".join("?" * len(fa_ids))
+        votos = dict(bd.execute(f"SELECT fa_id, nota_lb FROM letterboxd_propuestas "
+                                f"WHERE fa_id IN ({marcas})", list(fa_ids))) if fa_ids else {}
+        bd.executemany("UPDATE letterboxd_propuestas SET estado = ? WHERE fa_id = ?",
+                       [("aceptada" if aceptar else "descartada", f) for f in fa_ids])
+        bd.commit()
+        return votos if aceptar else {}
+    finally:
+        bd.close()
+
+
+def actualizar_desde_rss(ruta=config.RUTA_BD, forzar=False):
+    """Para el gestor en segundo plano: lee el RSS cada CADA_HORAS como mucho.
+    Devuelve cuántas propuestas nuevas hay, o None si no tocaba o no hay usuario."""
+    from datetime import datetime, timedelta
+    usuario = config.leer(AJUSTE_USUARIO, ruta=ruta)
+    if not usuario:
+        return None
+    ultima = config.leer(AJUSTE_RSS, ruta=ruta)
+    if not forzar and ultima and datetime.now() - datetime.fromisoformat(ultima) < timedelta(hours=CADA_HORAS):
+        return None
+    nuevas = guardar_propuestas(diferencias(leer_rss(usuario), ruta), ruta)
+    config.guardar(AJUSTE_RSS, datetime.now().isoformat(timespec="seconds"), ruta)
+    return nuevas
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
