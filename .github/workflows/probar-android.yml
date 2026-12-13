@@ -93,6 +93,7 @@ jobs:
             PID=$(cat prueba/sigue-viva.txt); grep -E " $PID " prueba/logcat-completo.txt > prueba/logcat-kinora.txt || true
             grep -iE "python|flet|traceback|exception|FATAL|kinora" prueba/logcat-completo.txt | tail -400 > prueba/logcat-errores.txt || true
             grep -i "vlc_android" prueba/logcat-completo.txt > prueba/vlc-oyente.txt || echo "sin rastro de vlc_android" > prueba/vlc-oyente.txt
+            echo "== vlc_android"; cat prueba/vlc-oyente.txt; echo "== viva"; cat prueba/sigue-viva.txt; echo "== errores"; grep -iE "traceback|error" -A4 prueba/logcat-errores.txt | head -60 || true
 
       - name: Guardar capturas y registro
         if: always()
