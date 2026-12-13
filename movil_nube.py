@@ -35,6 +35,11 @@ from nube import ErrorNube
 from descargar_votos import RUTA_BD
 
 RUTA_COPIA = Path("datos") / "copia_movil.json"   # qué copia de Drive se bajó la última vez
+# Ajustes que se cambian en el móvil y no viajan en el diario (sus plataformas, las retiradas
+# de «Volver a ver», los retos...): al bajar una copia nueva del ordenador se conservan los
+# que el móvil ha tocado, para no perderlos. Los del ordenador siguen valiendo para el resto.
+RUTA_AJUSTES_MOVIL = Path("datos") / "ajustes_movil.json"
+SIEMPRE_DEL_MOVIL = ("tema_movil", "actualizacion_mirada_movil")
 CLAVES = ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "TMDB_TOKEN")
 
 SIN_RED = ("No hay conexión con Google. Comprueba que tienes internet (wifi o datos) "
@@ -242,6 +247,49 @@ def sincronizar(avisar=None, forzar_copia=False):
     return _con_textos_claros(_sincronizar, aviso, forzar_copia)
 
 
+def apuntar_ajuste(clave):
+    """El móvil ha cambiado este ajuste: que sobreviva a la próxima copia del ordenador."""
+    try:
+        claves = set(json.loads(RUTA_AJUSTES_MOVIL.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        claves = set()
+    if clave not in claves:
+        claves.add(clave)
+        RUTA_AJUSTES_MOVIL.write_text(json.dumps(sorted(claves)), encoding="utf-8")
+
+
+def _ajustes_propios():
+    """{clave: valor} de los ajustes del móvil que hay que conservar."""
+    try:
+        claves = set(json.loads(RUTA_AJUSTES_MOVIL.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        claves = set()
+    claves.update(SIEMPRE_DEL_MOVIL)
+    if not RUTA_BD.exists():
+        return {}
+    bd = sqlite3.connect(RUTA_BD, timeout=30)
+    try:
+        return {c: v for c, v in bd.execute(
+            f"SELECT clave, valor FROM ajustes WHERE clave IN ({','.join('?' * len(claves))})",
+            sorted(claves))}
+    except sqlite3.Error:
+        return {}
+    finally:
+        bd.close()
+
+
+def _devolver_ajustes(valores):
+    if not valores:
+        return
+    bd = sqlite3.connect(RUTA_BD, timeout=30)
+    try:
+        bd.execute("CREATE TABLE IF NOT EXISTS ajustes (clave TEXT PRIMARY KEY, valor TEXT)")
+        bd.executemany("INSERT OR REPLACE INTO ajustes VALUES (?, ?)", valores.items())
+        bd.commit()
+    finally:
+        bd.close()
+
+
 def _sincronizar(aviso, forzar_copia):
     aviso("Miro qué hay en tu Google Drive...", None)
     info = nube.info_copia()
@@ -253,7 +301,9 @@ def _sincronizar(aviso, forzar_copia):
         if hay_base:
             # Lo hecho en el móvil sube antes de sustituir la base de datos
             nube.intercambiar_cambios(RUTA_BD, aviso)
+        propios = _ajustes_propios()
         cambios = nube.restaurar_copia(RUTA_BD, aviso)
+        _devolver_ajustes(propios)
         RUTA_COPIA.write_text(json.dumps({
             "fecha": info.get("fecha"),
             "bajada": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}),
