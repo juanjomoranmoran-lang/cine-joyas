@@ -15,6 +15,16 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.7.2", [
+        "Android: el Diario enseña todo tu historial de votos, del más reciente al más "
+        "antiguo y con el mes de cabecera, o el resumen de cada mes o año que elijas.",
+        "Android: «Ver árbol completo» en la ficha: padres, abuelos y bisabuelos de la "
+        "película, y sus hijas, nietas y bisnietas.",
+        "Android: más fluida. Votar ya no redibuja la ficha, la ficha aparece al momento y "
+        "se completa sola, y al volver a una pestaña sale tal como la dejaste.",
+        "Android: al aceptar en Google vuelves solo a Kinora, y una barra te enseña cómo va "
+        "la bajada de tus datos.",
+    ]),
     ("1.7.1", [
         "Android: toca el póster de una ficha para ver su galería de fotogramas y carteles.",
         "Android: «Buscar también en TMDb» encuentra películas y personas que aún no están "

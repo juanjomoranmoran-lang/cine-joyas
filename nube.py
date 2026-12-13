@@ -143,8 +143,10 @@ def abrir_delante(url):
     webbrowser.open(url)
 
 
-def conectar(avisar=_nada, abrir=None):
-    """Abre el navegador para que des permiso. Espera la respuesta en este equipo."""
+def conectar(avisar=_nada, abrir=None, volver=None):
+    """Abre el navegador para que des permiso. Espera la respuesta en este equipo.
+    volver: enlace para volver a la aplicación al terminar (en el móvil, kinora://...):
+    la página de «Listo» lo abre sola y además lo pone en un botón."""
     ident, secreto = credenciales_app()
     verificador = secrets.token_urlsafe(64)
     reto = base64.urlsafe_b64encode(
@@ -164,8 +166,19 @@ def conectar(avisar=_nada, abrir=None):
             texto = ("Listo: Kinora ya puede guardar sus copias en tu Google Drive. "
                      "Puedes cerrar esta pestaña." if bien else
                      "No se ha dado el permiso. Puedes cerrar esta pestaña.")
-            cuerpo = (f"<html><meta charset='utf-8'><body style='font-family:sans-serif;"
-                      f"padding:40px'><h2>Kinora</h2><p>{texto}</p></body></html>")
+            if volver and bien:
+                texto = "Listo: ya puedes volver a Kinora, que trae tus datos."
+                extra = (f"<p><a href='{volver}' style='display:inline-block;padding:14px "
+                         f"22px;background:#FFAA1F;color:#0B0B0C;border-radius:14px;"
+                         f"text-decoration:none;font-weight:bold'>Volver a Kinora</a></p>"
+                         f"<script>setTimeout(function(){{location.href='{volver}'}},300)"
+                         f"</script>")
+            else:
+                extra = ""
+            cuerpo = (f"<html><meta charset='utf-8'><meta name='viewport' "
+                      f"content='width=device-width,initial-scale=1'><body style='font-family:"
+                      f"sans-serif;padding:40px'><h2>Kinora</h2><p>{texto}</p>{extra}"
+                      f"</body></html>")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()

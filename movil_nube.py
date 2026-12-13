@@ -160,7 +160,9 @@ def conectar(abrir_url, avisar=None):
                 raise ErrorNube("No se ha podido abrir el navegador. Inténtalo otra vez o "
                                 "usa «Tengo un QR del ordenador».") from error
     try:
-        return _con_textos_claros(nube.conectar, _aviso(avisar), abrir=abrir)
+        # Al aceptar, la página de Google vuelve sola a Kinora (enlace kinora://)
+        return _con_textos_claros(nube.conectar, _aviso(avisar), abrir=abrir,
+                                  volver="kinora://enlazar?listo=1")
     except ErrorNube as error:
         if "a tiempo" in str(error):
             raise ErrorNube("No ha llegado la respuesta de Google. Al aceptar en el "
