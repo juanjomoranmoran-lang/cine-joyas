@@ -135,6 +135,9 @@ def main(page: ft.Page):
     page.theme_mode = ft.ThemeMode.DARK if TEMA == "oscuro" else ft.ThemeMode.LIGHT
     page.theme = page.dark_theme = tema_material()
     page.padding = 0
+    # Los servicios de Flet (como abrir el navegador) se registran en la página al crearlos,
+    # y eso solo pasa aquí, en el hilo de la página: creado luego en otro hilo no funciona
+    lanzador = ft.UrlLauncher()
     if not os.environ.get("FLET_APP_STORAGE_DATA"):     # en el ordenador: tamaño de móvil
         try:
             page.window.width, page.window.height = 400, 860
@@ -252,6 +255,40 @@ def main(page: ft.Page):
     cabecera = ft.Container(
         ft.Row([logotipo, ft.Container(expand=True), sincronizando], spacing=10),
         padding=ft.Padding(18, 14, 18, 6))
+
+    # Aviso de versión nueva (arriba, bajo el logotipo)
+    aviso_version = ft.Container(visible=False, bgcolor=C["PANEL"], border_radius=14,
+                                 margin=ft.Margin(16, 0, 16, 6), padding=ft.Padding(14, 8, 8, 8))
+
+    def mirar_actualizacion(forzar=False):
+        """Una vez al día (o al pedirlo en Yo): si hay una Kinora más nueva en GitHub con
+        su APK, un aviso con «Descargar». Android pide confirmar y, como va firmada con la
+        misma clave, se instala encima sin perder nada."""
+        def tarea():
+            import actualizar
+            try:
+                info = actualizar.comprobar(forzar=forzar, sufijo=actualizar.SUFIJO_APK,
+                                            clave="actualizacion_mirada_movil")
+            except Exception as error:
+                if forzar:
+                    aviso(str(error))
+                return
+            if not info:
+                if forzar:
+                    aviso(f"Tienes la última versión (Kinora {config.VERSION}).")
+                return
+            megas = f" ({info['tamano'] / 1e6:.0f} MB)" if info.get("tamano") else ""
+            aviso_version.content = ft.Row([
+                ft.Icon(ft.Icons.SYSTEM_UPDATE, color=C["ACENTO"], size=20),
+                texto(f"Kinora {info['version']} ya está disponible{megas}", 13, peso="semi",
+                      expand=True),
+                ft.FilledButton("Descargar", on_click=lambda e: page.run_task(
+                    lanzador.launch_url, info["url"]))], spacing=10)
+            aviso_version.visible = True
+            page.update()
+            if forzar:
+                aviso("Toca «Descargar» arriba; al terminar, abre el archivo para instalarla.")
+        en_hilo(tarea)
 
     def pintar(controles, mas=None, hacer=None):
         lista.controls = [c for c in controles if c is not None]
@@ -481,6 +518,8 @@ def main(page: ft.Page):
                     ft.Segment(value="oscuro", label=ft.Text("Oscuro")),
                     ft.Segment(value="claro", label=ft.Text("Claro"))],
                 on_change=cambiar_tema)], spacing=10)))
+        controles.append(ft.TextButton("Buscar actualizaciones", icon=ft.Icons.SYSTEM_UPDATE,
+                                       on_click=lambda e: mirar_actualizacion(True)))
         controles.append(texto("Kinora " + config.VERSION + " · Datos de películas: TMDB. "
                                "Dónde verla: JustWatch, a través de TMDB. No afiliado a "
                                "FilmAffinity.", 11, C["GRIS"]))
@@ -545,6 +584,7 @@ def main(page: ft.Page):
                 sincronizar()
             except Exception as error:
                 aviso(str(error) or "No se ha podido enlazar.")
+                mostrar()
         en_hilo(tarea)
 
     def pedir_codigo():
@@ -580,7 +620,7 @@ def main(page: ft.Page):
             try:
                 # En Flet 1.1, abrir el navegador es asíncrono: se encarga al bucle de la app
                 movil_nube.conectar(
-                    lambda url: page.run_task(ft.UrlLauncher().launch_url, url))
+                    lambda url: page.run_task(lanzador.launch_url, url))
                 aviso("Conectado. Traigo tus datos...")
                 sincronizar()
             except Exception as error:
@@ -831,7 +871,7 @@ def main(page: ft.Page):
             except vlc_android.SinVLC:
                 aviso("Necesitas VLC: te abro Google Play para instalarlo.")
                 vlc_android.abrir_tienda_vlc(
-                    lambda url: page.run_task(ft.UrlLauncher().launch_url, url))
+                    lambda url: page.run_task(lanzador.launch_url, url))
             except jellyfin.ErrorJellyfin as error:
                 aviso(str(error))
             except Exception as error:
@@ -1065,7 +1105,8 @@ def main(page: ft.Page):
     page.views.clear()
     # En las capturas, la barra de abajo va dentro de la pantalla (para que salga en la foto)
     foto_raiz = ft.Screenshot(ft.Container(
-        ft.Column([cabecera, lista] + ([barra] if CAPTURAS else []), spacing=0, expand=True),
+        ft.Column([cabecera, aviso_version, lista] + ([barra] if CAPTURAS else []), spacing=0,
+                  expand=True),
         bgcolor=C["FONDO"], expand=True), expand=True)
     estado["foto"] = [foto_raiz]
     raiz = ft.View(route="/", bgcolor=C["FONDO"], padding=0,
@@ -1094,6 +1135,8 @@ def main(page: ft.Page):
         vlc_android.inicializar()        # aquí, en el hilo principal (ver vlc_android.py)
     except Exception as error:
         print("vlc_android:", repr(error))
+    if not CAPTURAS:
+        mirar_actualizacion()
     if CAPTURAS:
         en_hilo(recorrido_capturas, page, estado, barra, mostrar, abrir_ficha, abrir_muro,
                 cerrar_vista, campo, al_buscar)

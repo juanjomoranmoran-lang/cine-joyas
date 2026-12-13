@@ -61,11 +61,15 @@ def puede_instalar():
     return config.CONGELADA and os.name == "nt"
 
 
-def comprobar(forzar=False):
+SUFIJO_APK = "-android.apk"           # el del móvil (el -android-x86_64.apk es del emulador)
+
+
+def comprobar(forzar=False, sufijo=SUFIJO_ZIP, clave="actualizacion_mirada"):
     """La última versión publicada si es más nueva que esta: {"version", "notas", "url",
-    "tamano"}; None si no hay nada nuevo (o si ya se miró hoy y no se fuerza)."""
+    "tamano"}; None si no hay nada nuevo (o si ya se miró hoy y no se fuerza).
+    sufijo: qué archivo de la versión interesa (el zip de Windows o el APK del móvil)."""
     hoy = date.today().isoformat()
-    if not forzar and config.leer("actualizacion_mirada") == hoy:
+    if not forzar and config.leer(clave) == hoy:
         return None
     try:
         r = requests.get(API, timeout=15, headers={
@@ -77,12 +81,16 @@ def comprobar(forzar=False):
         raise ErrorActualizacion("Todavía no hay ninguna versión publicada.")
     if r.status_code != 200:
         raise ErrorActualizacion(f"GitHub ha contestado con un error ({r.status_code}).")
-    config.guardar("actualizacion_mirada", hoy)
     datos = r.json()
     version = (datos.get("tag_name") or "").lstrip("vV")
     if not version or not es_mas_nueva(version):
+        config.guardar(clave, hoy)
         return None
-    zips = [a for a in datos.get("assets", []) if a.get("name", "").endswith(SUFIJO_ZIP)]
+    zips = [a for a in datos.get("assets", []) if a.get("name", "").endswith(sufijo)]
+    if zips:
+        # Si la versión aún no tiene el archivo (se está construyendo), se vuelve a mirar
+        # la próxima vez en vez de esperar a mañana
+        config.guardar(clave, hoy)
     # Kinora-<versión>-... (nuevo) antes que CineJoyas-<versión>-... (antiguo)
     zips.sort(key=lambda a: not a.get("name", "").lower().startswith("kinora"))
     zip_ = zips[0] if zips else None
