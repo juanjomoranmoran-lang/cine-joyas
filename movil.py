@@ -1696,6 +1696,7 @@ def main(page: ft.Page):
                 rec.quitar_voto(pid)
             pintar_tu_nota()
             sincronizar_en_silencio()
+        estado["_ficha_votar"] = (votar, quitar)     # para el recorrido de capturas
 
         def fila_marcas():
             marca = f.get("marca")
@@ -2633,6 +2634,7 @@ def main(page: ft.Page):
                              abrir_persona=abrir_persona, abrir_etiqueta=abrir_etiqueta,
                              abrir_maraton=abrir_maraton, abrir_alma=abrir_alma,
                              elegir_listas=elegir_listas, abrir_retiradas=abrir_retiradas,
+                             abrir_arbol=abrir_arbol,
                              abrir_galeria=abrir_galeria, abrir_ficha_tmdb=abrir_ficha_tmdb,
                              buscar_tmdb=buscar_tmdb, entrar_sin_fa=entrar_sin_fa,
                              modo_sin_fa=modo_sin_fa)
@@ -2728,6 +2730,42 @@ def recorrido_completo(page, estado, barra, mostrar, abrir_ficha, cerrar_vista, 
     foto("15-retiradas", 5)
     cerrar_vista()
     cerrar_vista()
+    # 1.7.2: diario completo, árbol, votar sin repintar todo, fluidez
+    barra.selected_index = estado["seccion"] = 3
+    for modo in ("todo", "mes", "anio"):
+        estado["diario_modo"] = modo
+        t["elegir_mi_cine"]("diario")
+        foto(f"20-diario-{modo}", 6)
+    abrir_ficha(pid)
+    time.sleep(4)
+    votar, quitar = estado["_ficha_votar"]
+    antes = time.time()
+    votar(7)
+    print(f"votar en la ficha: {time.time() - antes:.2f} s", flush=True)
+    foto("21-ficha-votada", 3)
+    quitar()
+    t["abrir_arbol"](pid)
+    foto("22-arbol-completo", 8)
+    cerrar_vista()
+    cerrar_vista()
+    tiempos = []
+    for vuelta in range(3):
+        for i in range(5):
+            antes = time.time()
+            barra.selected_index = estado["seccion"] = i
+            mostrar()
+            tiempos.append(time.time() - antes)
+    print("cambiar de pestaña: " + " ".join(f"{x:.2f}" for x in tiempos), flush=True)
+    seguidas = [r["id"] for r in rec.recomendar(opciones_vacias(), cuantas=6)]
+    tiempos = []
+    for p_ in seguidas:
+        antes = time.time()
+        abrir_ficha(p_)
+        tiempos.append(time.time() - antes)
+        time.sleep(1)
+        cerrar_vista()
+    print("abrir fichas seguidas: " + " ".join(f"{x:.2f}" for x in tiempos), flush=True)
+    foto("23-tras-fichas", 3)
     # 1.7.1: galería, TMDb, estética
     t["abrir_galeria"](pid)
     foto("16-galeria", 10)
