@@ -707,8 +707,11 @@ class Conexion:
             if tasa:
                 objetivo = min(objetivo, tasa)
             objetivo = next((e for e in ESCALONES_BPS if e <= objetivo), MINIMO_BPS)
-            calidad, metodo = objetivo, "Transcode"
-            url = self.url_recodificada(item["Id"], fuente["Id"], objetivo)
+            if tasa and objetivo >= tasa:     # recodificar no ahorraría nada: el original
+                calidad, url, metodo = "original", directo, "DirectStream"
+            else:
+                calidad, metodo = objetivo, "Transcode"
+                url = self.url_recodificada(item["Id"], fuente["Id"], objetivo)
 
         titulo = item.get("Name") or ""
         if item.get("Type") == "Episode":
@@ -939,6 +942,13 @@ class SesionVLC:
         return subprocess.Popen(orden, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 **opciones)
 
+    @staticmethod
+    def _menor(rep):
+        """El escalón de calidad siguiente hacia abajo, o None si ya no hay más bajo."""
+        actual = rep["calidad"] if rep["calidad"] != "original" else \
+            (rep["bps_archivo"] or ESCALONES_BPS[0])
+        return next((e for e in ESCALONES_BPS if e < actual), None)
+
     def _estado(self):
         try:
             r = requests.get(f"http://127.0.0.1:{self.PUERTO}/requests/status.json",
@@ -972,6 +982,7 @@ class SesionVLC:
             ultimo_tiempo, parado_desde, cortes = None, None, []
             ultimo_informe, bajar = 0, False
             lanzado = time.monotonic()
+            avisado_minimo = False
             while proceso.poll() is None:
                 time.sleep(self.INTERVALO)
                 e = self._estado()
@@ -997,21 +1008,21 @@ class SesionVLC:
                         cortes.append(ahora)
                         parado_desde = None
                         if len(cortes) >= self.CORTES_PARA_BAJAR:
-                            bajar = True
-                            break
+                            if self._menor(rep):
+                                bajar = True
+                                break
+                            cortes = []
+                            if not avisado_minimo:
+                                self.avisar("Tu conexión va muy justa y ya está en la calidad "
+                                            "más baja posible: VLC seguirá cargando a ratos.")
+                                avisado_minimo = True
                 else:
                     parado_desde = None
                 ultimo_tiempo = t
             if not bajar:
                 break
             # Bajar un escalón y volver al mismo punto
-            actual = rep["calidad"] if rep["calidad"] != "original" else \
-                (rep["bps_archivo"] or ESCALONES_BPS[0])
-            menor = next((e for e in ESCALONES_BPS if e < actual), None)
-            if not menor:
-                self.avisar("Tu conexión no da ni para la calidad más baja; sigo intentándolo.")
-                bajar = False
-                continue
+            menor = self._menor(rep)
             try:
                 proceso.terminate()
                 proceso.wait(5)
