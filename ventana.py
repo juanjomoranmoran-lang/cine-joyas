@@ -37,6 +37,7 @@ import listas
 import retos
 import amigos
 import hoy as hoy_kinora
+import letterboxd
 import muro as muro_amigos
 import nivel as nivel_rpg
 import recordar
@@ -3770,6 +3771,182 @@ def main(page: ft.Page):
         pintar()
         return caja
 
+    # ---------- Letterboxd (letterboxd.py) ----------
+
+    def panel_letterboxd():
+        """En Ajustes: el puente con Letterboxd. Hacia allí, un archivo para su importador
+        (Letterboxd no tiene API abierta); desde allí, su RSS público y el zip de «Export
+        your data», que se convierten en propuestas para poner en FilmAffinity."""
+        caja = ft.Column(spacing=10)
+        aviso = parrafo("", GRIS, 13)
+        campo_lb = ft.TextField(label="Tu usuario de Letterboxd (o el enlace a tu perfil)",
+                                value=config.leer(letterboxd.AJUSTE_USUARIO, "") or "",
+                                dense=True, width=360, text_size=14)
+        propuestas_caja = ft.Column(spacing=6)
+
+        def refrescar(*controles):
+            for c in controles:
+                try:
+                    c.update()
+                except Exception:
+                    pass
+
+        def guardar_usuario(e=None):
+            usuario = letterboxd.usuario_de_texto(campo_lb.value)
+            if not usuario:
+                aviso.value = "Ese no parece un usuario de Letterboxd."
+                return refrescar(aviso)
+            config.guardar(letterboxd.AJUSTE_USUARIO, usuario)
+            campo_lb.value = usuario
+            refrescar(campo_lb)
+            leer_rss()
+
+        def leer_rss():
+            aviso.value = "Mirando tu actividad reciente en Letterboxd..."
+            refrescar(aviso)
+
+            def tarea():
+                try:
+                    n = letterboxd.actualizar_desde_rss(forzar=True)
+                    aviso.value = ("Leído. " + (f"{n} nota{'s' if n != 1 else ''} nueva"
+                                                f"{'s' if n != 1 else ''} para FilmAffinity."
+                                                if n else "Nada nuevo que poner en FilmAffinity."))
+                except Exception as error:
+                    aviso.value = f"No he podido leer tu Letterboxd ({error})."
+                refrescar(aviso)
+                pintar_propuestas()
+            en_hilo(tarea)
+
+        async def importar_zip(e):
+            archivos = await selector.pick_files(
+                dialog_title="Elige el zip que te ha dado Letterboxd (Export your data)",
+                allowed_extensions=["zip"])
+            if not archivos or not archivos[0].path:
+                return
+            aviso.value = "Leyendo el zip de Letterboxd..."
+            refrescar(aviso)
+
+            def tarea():
+                try:
+                    datos = letterboxd.leer_zip(archivos[0].path)
+                    dif = letterboxd.diferencias(datos["notas"])
+                    n = letterboxd.guardar_propuestas(dif)
+                    sin = len(dif["sin_casar"])
+                    aviso.value = (f"{len(datos['notas'])} notas leídas: {n} para poner en "
+                                   "FilmAffinity" + (f"; {sin} películas aún no están en Kinora"
+                                                     if sin else "") + ".")
+                except Exception as error:
+                    aviso.value = f"No he podido leer ese zip ({error})."
+                refrescar(aviso)
+                pintar_propuestas()
+            en_hilo(tarea)
+
+        def exportar(todo=False):
+            aviso.value = "Preparando el archivo para Letterboxd..."
+            refrescar(aviso)
+
+            def tarea():
+                try:
+                    archivos, r = letterboxd.exportar(todo=todo)
+                except Exception as error:
+                    aviso.value = f"No he podido preparar el archivo ({error})."
+                    return refrescar(aviso)
+                if not archivos:
+                    aviso.value = "No hay notas nuevas ni cambiadas desde la última vez."
+                    return refrescar(aviso)
+                partes = f" en {len(archivos)} archivos" if len(archivos) > 1 else ""
+                aviso.value = (f"{r['exportadas']} notas listas{partes}. En Letterboxd, pulsa "
+                               "«Select a file», elige el archivo de la carpeta que se abre y "
+                               "confirma. Las series no pasan: Letterboxd solo lleva películas.")
+                refrescar(aviso)
+                if os.name == "nt":
+                    try:
+                        os.startfile(str((CARPETA / letterboxd.CARPETA).resolve()))
+                    except OSError:
+                        pass
+                abrir_navegador(letterboxd.URL_IMPORTAR)
+                pintar()
+            en_hilo(tarea)
+
+        def subida():
+            letterboxd.confirmar_subida()
+            aviso.value = "Apuntado. La próxima vez solo saldrá lo nuevo o cambiado."
+            refrescar(aviso)
+            pintar()
+
+        def poner(filas):
+            votos = letterboxd.resolver([f[0] for f in filas], True)
+            for pid, nota in votos.items():
+                estado["rec"].votar(pid, nota)
+            if votos:
+                avisar_barra(f"{len(votos)} nota{'s' if len(votos) != 1 else ''} de "
+                             "Letterboxd en Kinora; pasándolas a FilmAffinity...")
+                enviar_votos_a_fa()
+            pintar_propuestas()
+
+        def descartar(filas):
+            letterboxd.resolver([f[0] for f in filas], False)
+            pintar_propuestas()
+
+        def pintar_propuestas():
+            try:
+                filas = letterboxd.propuestas()
+            except Exception:
+                filas = []
+            controles = []
+            if filas:
+                controles.append(ft.Row([
+                    parrafo(f"De Letterboxd, para FilmAffinity ({len(filas)}):", TEXTO, 14, True),
+                    enlace("Poner todas", lambda e: poner(filas)),
+                    enlace("Descartar todas", lambda e: descartar(filas))], spacing=14, wrap=True))
+                for f in filas[:40]:
+                    pid, titulo, nota_lb, nota_fa, visto = f
+                    en_fa = f"en FA tiene un {nota_fa}" if nota_fa else "no está en FA"
+                    controles.append(ft.Row([
+                        enlace(titulo or str(pid), lambda e, p=pid: abrir_ficha(p), tamano=14),
+                        ft.Text(f"{nota_lb} ({letterboxd.estrellas_texto(nota_lb)}) · {en_fa}",
+                                size=13, color=GRIS),
+                        enlace("Poner en FA", lambda e, x=f: poner([x])),
+                        enlace("Descartar", lambda e, x=f: descartar([x]))],
+                        spacing=12, wrap=True))
+                if len(filas) > 40:
+                    controles.append(parrafo(f"Y {len(filas) - 40} más.", GRIS, 13))
+            propuestas_caja.controls = controles
+            refrescar(propuestas_caja)
+
+        def pintar():
+            usuario = config.leer(letterboxd.AJUSTE_USUARIO)
+            leido = config.leer(letterboxd.AJUSTE_RSS)
+            filas = [parrafo(
+                "Kinora hace de puente: tus notas de FilmAffinity y de Kinora pasan a "
+                "Letterboxd con su importador, y lo que veas en Letterboxd te lo propone aquí "
+                "(y en «Hoy en Kinora») para ponerlo en FilmAffinity. Las notas pasan "
+                "exactas: un 7 son 3,5 estrellas.", GRIS, 13),
+                ft.Row([campo_lb, boton_azul("Guardar", ft.Icons.CHECK, guardar_usuario)],
+                       spacing=12, wrap=True)]
+            if usuario:
+                filas.append(parrafo(
+                    "Tu actividad reciente se mira sola cada 3 horas" +
+                    (f" (última vez: {fecha_larga(leido[:10])})." if leido else "."), GRIS, 13))
+            pendiente = config.leer(letterboxd.AJUSTE_POR_CONFIRMAR)
+            filas.append(ft.Row([
+                boton_azul("Pasar mis notas a Letterboxd", ft.Icons.UPLOAD,
+                           lambda: exportar(False)),
+                *([enlace("Ya lo he importado", lambda e: subida())] if pendiente else []),
+                enlace("Volver a pasarlas todas", lambda e: exportar(True)),
+            ], spacing=14, wrap=True))
+            filas.append(ft.Row([
+                *([enlace("Mirar ahora mi Letterboxd", lambda e: leer_rss())] if usuario else []),
+                enlace("Traer todo mi Letterboxd (zip de «Export your data»)", importar_zip),
+            ], spacing=14, wrap=True))
+            filas += [aviso, propuestas_caja]
+            caja.controls = filas
+            refrescar(caja)
+            pintar_propuestas()
+
+        pintar()
+        return caja
+
     # ---------- listas propias (listas.py) ----------
 
     def elegir_lista(pid, al_terminar):
@@ -6047,6 +6224,7 @@ def main(page: ft.Page):
                         GRIS, 13),
                 selector_plataformas()], spacing=10), "Mis plataformas"),
             panel(panel_amigos(), "Tus amigos de FilmAffinity"),
+            panel(panel_letterboxd(), "Letterboxd"),
             tarjeta_nivel(estado["rec"], con_alias=True) if estado.get("rec") else ft.Container(),
             panel(panel_corrientes(), "Corrientes"),
             panel(ft.Column(([
