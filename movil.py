@@ -1935,6 +1935,10 @@ def main(page: ft.Page):
         print("vlc_android:", repr(error))
     if not CAPTURAS:
         mirar_actualizacion()
+    estado["_prueba"] = dict(elegir_tipo=elegir_tipo, elegir_mi_cine=elegir_mi_cine,
+                             abrir_persona=abrir_persona, abrir_etiqueta=abrir_etiqueta,
+                             abrir_maraton=abrir_maraton, abrir_alma=abrir_alma,
+                             elegir_listas=elegir_listas, abrir_retiradas=abrir_retiradas)
     if CAPTURAS:
         en_hilo(recorrido_capturas, page, estado, barra, mostrar, abrir_ficha, abrir_muro,
                 cerrar_vista, campo, al_buscar)
@@ -1971,8 +1975,56 @@ def recorrido_capturas(page, estado, barra, mostrar, abrir_ficha, abrir_muro, ce
         cerrar_vista()
         abrir_muro()
         foto("7-muro", 25)
+        cerrar_vista()
+        if os.environ.get("KINORA_CAPTURAS_TODO"):
+            recorrido_completo(page, estado, barra, mostrar, abrir_ficha, cerrar_vista, foto)
     finally:
         threading.Timer(3, lambda: os._exit(0)).start()
+
+
+def recorrido_completo(page, estado, barra, mostrar, abrir_ficha, cerrar_vista, foto):
+    """Con KINORA_CAPTURAS_TODO, además: Volver a ver, las pestañas de Mi cine, persona,
+    corriente, maratón, alma gemela y «Añadir a una lista» (en una copia de los datos)."""
+    import universos
+    t, rec = estado["_prueba"], estado["rec"]
+    barra.selected_index = estado["seccion"] = 0
+    mostrar()
+    time.sleep(3)
+    t["elegir_tipo"]("volver")
+    foto("8-volver-a-ver", 8)
+    t["elegir_tipo"]("peliculas")
+    barra.selected_index = estado["seccion"] = 3
+    for vista in ("interesan", "listas", "diario", "retos"):
+        t["elegir_mi_cine"](vista)
+        foto(f"9-mi-cine-{vista}", 8)
+    pid = rec.recomendar(opciones_vacias(), cuantas=1)[0]["id"]
+    f = rec.ficha(pid) if hasattr(rec, "ficha") else {}
+    personas = [x for gente in (f.get("personas") or {}).values() for x in gente]
+    if personas:
+        t["abrir_persona"](personas[0]["id"])
+        foto("10-persona", 6)
+        cerrar_vista()
+    c = universos.corrientes_para_ti(rec, 3)
+    if c:
+        t["abrir_etiqueta"](c[0]["id"], c[0]["nombre"])
+        foto("11-corriente", 6)
+        cerrar_vista()
+    m = universos.maratones_para_ti(rec, 3)
+    if m:
+        t["abrir_maraton"](m[0]["id"])
+        foto("12-maraton", 6)
+        cerrar_vista()
+    almas = f.get("almas") or []
+    if almas:
+        t["abrir_alma"](almas[0]["id"])
+        foto("13-alma", 6)
+        cerrar_vista()
+    abrir_ficha(pid)
+    time.sleep(5)
+    t["elegir_listas"](pid)
+    foto("14-ficha-listas", 4)
+    t["abrir_retiradas"]()
+    foto("15-retiradas", 5)
 
 
 if __name__ == "__main__":
