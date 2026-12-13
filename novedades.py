@@ -15,6 +15,19 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.6.4", [
+        "«Ver en VLC»: si una película está en tu Jellyfin (o en el de un amigo), su ficha "
+        "tiene un botón que la abre en VLC con el archivo original y sus subtítulos, y "
+        "sigue por donde lo dejaste. Si tu conexión no da para el original, Kinora elige "
+        "una calidad que quepa.",
+        "En el ordenador, Kinora vigila VLC mientras ves la película: si se queda cargando, "
+        "baja la calidad sola y sigue en el mismo punto. Al acabar, la marca como vista en "
+        "Jellyfin y te pide la nota.",
+        "Varios Jellyfin a la vez: en Ajustes (ordenador) o en Yo (móvil) conecta el tuyo y "
+        "los de tus amigos con su dirección, usuario y contraseña. Kinora busca la película "
+        "en todos.",
+        "Hace falta tener VLC instalado (videolan.org, o Google Play en el móvil).",
+    ]),
     ("1.6.3", [
         "Android: «Conectar con Google» ya abre el navegador (antes daba un error).",
         "Android: avisa cuando hay una versión nueva, con un botón para descargarla; se "
