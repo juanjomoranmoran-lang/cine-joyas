@@ -15,6 +15,10 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.7.3", [
+        "Android: las fichas ya no se hacen esperar la primera vez: lo que necesitan (su "
+        "familia, «Te recordará a…», la estética) se prepara en segundo plano al abrir Kinora.",
+    ]),
     ("1.7.2", [
         "Android: el Diario enseña todo tu historial de votos, del más reciente al más "
         "antiguo y con el mes de cabecera, o el resumen de cada mes o año que elijas.",
