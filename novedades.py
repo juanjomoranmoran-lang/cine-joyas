@@ -15,6 +15,12 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.6.3", [
+        "Puente con Letterboxd (Ajustes, debajo de «Tus amigos de FilmAffinity»): si tienes "
+        "cuenta allí, pon tu usuario y Kinora te propone pasar a FilmAffinity las notas que "
+        "pongas en Letterboxd (también salen en «Hoy en Kinora»), y te prepara un archivo "
+        "para llevar tus notas de FilmAffinity a Letterboxd. Sin usuario, no hace nada.",
+    ]),
     ("1.6.2", [
         "Kinora para Android: descarga el APK desde la página de la versión en GitHub. "
         "Usa los datos de tu ordenador a través de tu Google Drive: tus votos y marcas del "

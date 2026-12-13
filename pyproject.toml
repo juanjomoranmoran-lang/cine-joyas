@@ -9,7 +9,7 @@
 
 [project]
 name = "kinora"
-version = "1.6.2"
+version = "1.6.3"
 description = "Kinora: tus próximas películas, a partir de lo que ya has visto."
 # Lo que se instala dentro del APK. Solo lo del móvil: nada de pywebview, pystray, Pillow
 # ni PyInstaller, que son del escritorio (requirements.txt). requests y beautifulsoup4 los
