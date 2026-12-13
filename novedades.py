@@ -15,6 +15,22 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.6.0", [
+        "Cine Joyas ahora se llama Kinora, con un aspecto nuevo: tema oscuro por defecto, "
+        "letra Outfit y acento ámbar. Si lo prefieres claro, o igual que Windows, se cambia "
+        "en Ajustes > Aspecto. Tus datos, votos y ajustes siguen donde estaban.",
+        "«Hoy en Kinora», arriba en Sugerencias: cada día, unas pocas líneas con lo nuevo "
+        "para ti. Lo que han votado tus amigos y no has visto («Travis le ha dado un 9 "
+        "a…»), las películas que suben a lo alto de tus recomendaciones, lo que acaba de "
+        "llegar gratis o a tus plataformas, el reencuentro del día y cómo va tu reto. Si "
+        "no hay nada nuevo, «La propuesta de hoy». Cada línea abre su ficha.",
+        "Tus amigos de FilmAffinity se leen solos: en cuanto hay sesión, si nunca se "
+        "leyeron o hace más de una semana. Kinora te avisa de quién ha entrado y quién ya "
+        "no está. El botón de Ajustes sigue ahí para leerlos al momento.",
+        "Los votos de tus amigos llegan repartidos, unas pocas páginas cada vez entre lo "
+        "demás, para no forzar a FilmAffinity. Primero lo más reciente de todos; después, "
+        "una vez por semana, solo lo nuevo de cada uno.",
+    ]),
     ("1.5.0", [
         "Tu nivel de cinéfilo, del 1 al 300, con un título de cine que te asigna la app "
         "según lo que más te gusta («Replicante Nexus-6 de la lluvia de Los Ángeles», "
@@ -122,7 +138,7 @@ def marcar_vistas():
 if __name__ == "__main__":
     lista = desde(sys.argv[1]) if len(sys.argv) > 1 else todas(hasta="99")
     for version, cosas in lista:
-        print(f"Cine Joyas {version}")
+        print(f"Kinora {version}")
         for c in cosas:
             print(f"  - {c}")
         print()

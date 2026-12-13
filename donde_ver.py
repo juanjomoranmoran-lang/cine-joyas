@@ -42,7 +42,11 @@ PARA_VER_HOY = ("Suscripción", "Gratis", "Gratis con anuncios")
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS donde_ver (
     tipo TEXT, tmdb_id INTEGER, datos TEXT, fecha TEXT, PRIMARY KEY (tipo, tmdb_id));
+CREATE TABLE IF NOT EXISTS llegadas (
+    fa_id INTEGER, plataforma TEXT, modalidad TEXT, fecha TEXT,
+    PRIMARY KEY (fa_id, plataforma));
 """
+DIAS_LLEGADAS = 60         # las llegadas se guardan dos meses (las usa «Hoy en Kinora»)
 
 # Plataformas habituales en España: nombre que se enseña y cómo las llama TMDb. Los
 # canales dentro de otra plataforma («... Amazon Channel») no cuentan: se pagan aparte.
@@ -214,6 +218,8 @@ def pedir(sesion, bd, tipo, tmdb_id, fa_id=None):
                                  "logo": f"{LOGO}{p['logo_path']}" if p.get("logo_path")
                                  else None} for p in provs]
     hoy = date.today().isoformat()
+    if fa_id:
+        apuntar_llegadas(bd, fa_id, leer(bd, tipo, tmdb_id)[0], datos, hoy)
     bd.execute("INSERT OR REPLACE INTO donde_ver VALUES (?, ?, ?, ?)",
                (tipo, tmdb_id, json.dumps(datos, ensure_ascii=False), hoy))
     if fa_id:
@@ -224,6 +230,33 @@ def pedir(sesion, bd, tipo, tmdb_id, fa_id=None):
                            (fa_id, modalidad, p["nombre"]))
     bd.commit()
     return datos
+
+
+def apuntar_llegadas(bd, fa_id, antes, ahora, hoy):
+    """Lo que acaba de llegar a una plataforma para verlo sin pagar aparte (suscripción o
+    gratis) y antes no estaba. La primera vez que se mira una película no cuenta: no se
+    sabe si acaba de llegar o llevaba años."""
+    if antes is None:
+        return
+    tenia = {p["nombre"] for m in PARA_VER_HOY for p in antes.get(m) or []}
+    for modalidad in PARA_VER_HOY:
+        for p in ahora.get(modalidad) or []:
+            if p["nombre"] and p["nombre"] not in tenia:
+                bd.execute("INSERT OR REPLACE INTO llegadas VALUES (?, ?, ?, ?)",
+                           (fa_id, p["nombre"], modalidad, hoy))
+    limite = date.fromordinal(date.today().toordinal() - DIAS_LLEGADAS).isoformat()
+    bd.execute("DELETE FROM llegadas WHERE fecha < ?", (limite,))
+
+
+def llegadas_recientes(dias=10):
+    """[(fa_id, plataforma, modalidad, fecha)] de los últimos días, lo más nuevo primero."""
+    bd = _conectar()
+    try:
+        limite = date.fromordinal(date.today().toordinal() - dias).isoformat()
+        return bd.execute("SELECT fa_id, plataforma, modalidad, fecha FROM llegadas "
+                          "WHERE fecha >= ? ORDER BY fecha DESC", (limite,)).fetchall()
+    finally:
+        bd.close()
 
 
 def para_ficha(fa_id=None, tmdb_id=None, tipo="pelicula"):

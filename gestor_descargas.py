@@ -29,6 +29,8 @@ Orden de prioridad:
      de todas (en poco tiempo ya hay recomendaciones) y después hasta el 7.
   4. Corrientes sin descargar o con más de 30 días.
   5. Fichas de tus películas, de la mejor votada a la peor.
+  Entre medias, los votos de tus amigos (amigos.Reparto): como mucho 20 páginas por pasada,
+  de una en una entre las demás tareas, nunca seguidas.
 
 Primera vez: hasta tener todos tus votos y las películas de 9 y 10 de tus almas gemelas
 (fase inicial, con un tope de 150 peticiones) va en ráfagas suaves: una petición cada 10-14 s
@@ -363,6 +365,10 @@ def mostrar_estado(bd, estado):
     print(f"  3. Almas gemelas por descargar: {len(nuevas)}")
     print(f"  4. Corrientes por descargar o actualizar: {len(corrientes_pendientes(bd))}")
     print(f"  5. Fichas por descargar: {len(fichas_pendientes(bd))}")
+    import amigos
+    amigos.conectar().close()
+    print(f"  Amigos con votos por bajar o mirar: {len(amigos.pendientes(bd))} "
+          f"(como mucho {amigos.PAGINAS_POR_PASADA} páginas por pasada)")
 
 
 def fase_inicial(bd):
@@ -398,6 +404,9 @@ def una_pasada(bd, con):
     if inicial and not con.estado.get("ultimo_freno"):
         print(f"Arranque rápido: hasta {RAFAGA_MAXIMA} peticiones cada "
               f"{RAFAGA_VENTANA // 60} min")
+    # Los votos de tus amigos van salteados entre lo demás (ver amigos.Reparto)
+    import amigos
+    reparto = amigos.Reparto(con, bd)
 
     if pendiente_mis_votos(bd):
         if valor(bd, "mis_votos") and not valor(bd, "mis_votos_completos"):
@@ -415,6 +424,7 @@ def una_pasada(bd, con):
         if valor(bd, "mis_votos_completos"):
             votos_al_dia(bd)
         hizo_algo = True
+    reparto.sorbo(2)
 
     novedades, nuevas = almas_pendientes(bd)
     for uid, nombre, actualizada in novedades:
@@ -423,6 +433,7 @@ def una_pasada(bd, con):
         bd.execute("UPDATE almas SET actualizada = ? WHERE usuario_id = ?", (hoy, uid))
         bd.commit()
         hizo_algo = True
+        reparto.sorbo()
     # Primera vuelta: los 9 y 10 de todas las almas nuevas; segunda: hasta el 7
     for uid, nombre, _ in nuevas:
         if valor(bd, f"alma_vuelta1:{uid}"):
@@ -469,22 +480,14 @@ def una_pasada(bd, con):
         bd.execute("UPDATE almas SET actualizada = ? WHERE usuario_id = ?", (hoy, uid))
         bd.commit()
         hizo_algo = True
-
-    # Tus amigos de FilmAffinity: sus votos, poco a poco (la primera vez, todos; después,
-    # una vez por semana, solo lo nuevo). Van aparte y no cambian tus recomendaciones.
-    import amigos
-    amigos.conectar().close()
-    for uid, nombre, completa, actualizada, pagina in amigos.pendientes(bd):
-        print(f"\n3b. Votos de tu amigo {nombre or uid}" + ("" if completa else
-              f" (desde la página {pagina})" if (pagina or 1) > 1 else " (todos)"))
-        amigos.descargar_amigo(con, bd, uid, completa, actualizada, primera=pagina or 1)
-        hizo_algo = True
+        reparto.sorbo()
 
     for tipo, fa_id, nombre in corrientes_pendientes(bd):
         print("\n4. Corriente:", end="")
         descargar_corriente(con, bd, tipo, fa_id, nombre)
         apuntar(bd, f"corriente:{tipo}:{fa_id}", hoy)
         hizo_algo = True
+        reparto.sorbo()
 
     pendientes = fichas_pendientes(bd)
     if pendientes:
@@ -496,6 +499,14 @@ def una_pasada(bd, con):
             bd.commit()
             if i % 10 == 0:
                 print(f"  {i}/{len(pendientes)} fichas")
+        hizo_algo = True
+        if i % 5 == 0:
+            reparto.sorbo()
+    # Lo que quede del cupo de amigos (tus amigos van aparte y no cambian tus
+    # recomendaciones; lo que no quepa, en la pasada siguiente, dentro de 3 horas)
+    reparto.resto()
+    if reparto.hechas:
+        print(f"\nVotos de amigos: {reparto.hechas} páginas en esta pasada.")
         hizo_algo = True
     return hizo_algo
 

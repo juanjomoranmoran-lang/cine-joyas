@@ -36,6 +36,7 @@ import donde_ver
 import listas
 import retos
 import amigos
+import hoy as hoy_kinora
 import nivel as nivel_rpg
 import recordar
 import sin_fa
@@ -1537,6 +1538,7 @@ def main(page: ft.Page):
                                  + (f" ({hechos} votos)." if hechos > 1 else "."))
                         avisar_barra(texto)
                         avisar_a_todos(texto, True)
+                        amigos_si_toca(hay_sesion=True, espera=5)
                     pintar_botones()
                     botones.update()
                     # Si mientras tanto has votado otra, otra vuelta; si no, fin
@@ -1570,6 +1572,32 @@ def main(page: ft.Page):
                 ctypes.windll.user32.AllowSetForegroundWindow(-1)
         except Exception:
             pass
+
+    def amigos_si_toca(hay_sesion=False, espera=0):
+        """Lee la lista de amigos de FilmAffinity si nunca se leyó o hace más de 7 días, en
+        cuanto hay sesión (al conectar, al empezar, al abrir o tras votar). Sin sesión, no
+        insiste hasta mañana; si FilmAffinity ha frenado, espera (amigos.toca_leer_lista).
+        Avisa en la barra de las altas y las bajas."""
+        if CAPTURAS or sin_fa.activo() or estado.get("leyendo_amigos"):
+            return
+        estado["leyendo_amigos"] = True
+
+        def tarea():
+            try:
+                time.sleep(espera)
+                if not config.mi_usuario() or not amigos.toca_leer_lista(hay_sesion):
+                    return
+                r = pedir_al_ayudante({"orden": "amigos"}, 240)
+                resultado = amigos.aplicar_lectura((r or {}).get("amigos")
+                                                   or {"error": "sin respuesta"})
+                texto = amigos.texto_cambios(resultado)
+                if texto:
+                    avisar_barra(texto)
+            except Exception as error:          # nunca debe molestar
+                print("amigos:", repr(error))
+            finally:
+                estado["leyendo_amigos"] = False
+        en_hilo(tarea)
 
     def precalentar_ayudante():
         """Arranca ya el ayudante de FilmAffinity (oculto), para que al pulsar «Conectar»
@@ -3626,6 +3654,20 @@ def main(page: ft.Page):
         def pintar():
             todos = amigos.lista()
             filas = []
+            leida = config.leer(amigos.CLAVE_LEIDOS)
+            if leida:
+                filas.append(parrafo(
+                    f"Se leen solos cada semana, cuando hay sesión de FilmAffinity. Última "
+                    f"vez: {fecha_larga(leida)}. Sus votos se bajan poco a poco, unas pocas "
+                    "páginas cada vez.", GRIS, 13))
+            try:
+                cambios = json.loads(config.leer(amigos.CLAVE_CAMBIOS) or "{}")
+            except ValueError:
+                cambios = {}
+            if cambios.get("altas") or cambios.get("bajas"):
+                filas.append(parrafo(
+                    f"El {fecha_larga(cambios['fecha'])}: " + amigos.texto_cambios(
+                        {"total": 1, **cambios}), GRIS, 13))
             if todos:
                 for a in todos:
                     estado_a = (f"{a['votos']:,} votos".replace(",", ".") if a["completa"]
@@ -3641,9 +3683,10 @@ def main(page: ft.Page):
                     "leer».", GRIS, 13))
             else:
                 filas.append(parrafo(
-                    "Lee tus amigos de FilmAffinity y en cada ficha verás cuáles la han visto "
-                    "y su nota. Sus votos se bajan poco a poco, sin prisa.", GRIS, 13))
-            filas.append(ft.Row([boton_azul("Volver a leer" if amigos.leida_alguna_vez()
+                    "Tus amigos de FilmAffinity se leen solos en cuanto hay sesión, y en cada "
+                    "ficha verás cuáles la han visto y su nota. Sus votos se bajan poco a "
+                    "poco, sin prisa.", GRIS, 13))
+            filas.append(ft.Row([boton_azul("Volver a leer ahora" if amigos.leida_alguna_vez()
                                             else "Leer mis amigos", ft.Icons.GROUP,
                                             leer), aviso], spacing=14, wrap=True))
             caja.controls = filas
@@ -3663,11 +3706,11 @@ def main(page: ft.Page):
                     aviso.value = ("Tu sesión de FilmAffinity no está iniciada: pulsa "
                                    "«Conectar con FilmAffinity» (arriba) y vuelve a probar.")
                 elif "lista" in datos:
-                    amigos.guardar_amigos([tuple(a) for a in datos["lista"]])
-                    config.guardar("amigos_leidos", date.today().isoformat())
-                    n = len(datos["lista"])
-                    aviso.value = (f"{n} amigo{'s' if n != 1 else ''} leído"
-                                   f"{'s' if n != 1 else ''}. Sus votos irán llegando."
+                    resultado = amigos.aplicar_lectura(datos, automatica=False)
+                    n = resultado.get("total", 0)
+                    aviso.value = (amigos.texto_cambios(resultado) if resultado.get("altas")
+                                   or resultado.get("bajas") or resultado.get("primera")
+                                   else f"{n} amigo{'s' if n != 1 else ''}, sin cambios."
                                    if n else "")
                     pintar()
                 else:
@@ -4107,6 +4150,73 @@ def main(page: ft.Page):
             lista.controls.append(tarjeta(r, " · ".join(p for p in partes if p),
                                           con_marcas="interesa"))
 
+    # ---------- «Hoy en Kinora» (hoy.py) ----------
+
+    ICONOS_HOY = {"amigos": ft.Icons.GROUP_OUTLINED, "sube": ft.Icons.TRENDING_UP,
+                  "llega": ft.Icons.LIVE_TV_OUTLINED, "reencuentro": ft.Icons.REPLAY,
+                  "reto": ft.Icons.FLAG_OUTLINED, "propuesta": ft.Icons.AUTO_AWESOME_OUTLINED,
+                  "letterboxd": ft.Icons.STAR_OUTLINE}
+    DIAS_SEMANA = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+
+    def fila_hoy(l):
+        """Una línea de «Hoy en Kinora»: icono, texto con el título resaltado y, al pulsar,
+        su ficha (o los retos, si no lleva película)."""
+        spans = [ft.TextSpan(l["antes"])] if l.get("antes") else []
+        if l.get("titulo"):
+            spans.append(ft.TextSpan(l["titulo"], style=ft.TextStyle(
+                color=AZUL, weight=ft.FontWeight.W_600)))
+        if l.get("despues"):
+            spans.append(ft.TextSpan(l["despues"]))
+        pid = l.get("pid")
+        al_pulsar = ((lambda e, p=pid: ir(abrir_ficha, p)) if pid else
+                     (lambda e: ir(abrir_retos)) if l.get("tipo") == "reto" else None)
+        caja = ft.Container(
+            padding=ft.Padding(12, 10, 12, 10), border_radius=14, ink=False,
+            on_click=al_pulsar,
+            content=ft.Row([
+                ft.Container(ft.Icon(ICONOS_HOY.get(l.get("tipo"), ft.Icons.CIRCLE_OUTLINED),
+                                     color=AZUL, size=18),
+                             width=34, height=34, border_radius=17, bgcolor=TONO_SUAVE,
+                             alignment=ft.Alignment(0, 0)),
+                ft.Text(spans=spans, size=14, color=TEXTO, expand=True),
+                ft.Icon(ft.Icons.CHEVRON_RIGHT, color=GRIS, size=18,
+                        visible=bool(al_pulsar)),
+            ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+        def al_pasar(e):
+            caja.bgcolor = PANEL_ALTO if e.data in (True, "true") else None
+            caja.update()
+        if al_pulsar:
+            caja.on_hover = al_pasar
+        return caja
+
+    def bloque_hoy(rec, baraja):
+        """Arriba en Sugerencias: unas pocas líneas que cambian cada día (hoy.py). Se
+        calculan aquí mismo (son unas décimas de segundo; en otro hilo chocarían con el
+        recomendador, que no admite dos consultas a la vez) y se guardan media hora."""
+        hoy_d = date.today()
+        guardado = estado.get("hoy_kinora")
+        if guardado and guardado[0] == hoy_d and time.time() - guardado[1] < 1800:
+            lineas_hoy = guardado[2]
+        else:
+            try:
+                lineas_hoy = hoy_kinora.lineas(rec)
+            except Exception as error:          # nunca debe romper las Sugerencias
+                print("Hoy en Kinora:", repr(error))
+                lineas_hoy = []
+            estado["hoy_kinora"] = (hoy_d, time.time(), lineas_hoy)
+        if not lineas_hoy:
+            return ft.Container(visible=False)
+        baraja.apartar(l["pid"] for l in lineas_hoy if l.get("pid"))
+        cabecera = ft.Row([
+            ft.Text("Hoy en Kinora", size=17, weight=ft.FontWeight.BOLD, color=TEXTO),
+            ft.Text(f"{DIAS_SEMANA[hoy_d.weekday()]}, {fecha_larga(hoy_d.isoformat())[:-8]}",
+                    size=13, color=GRIS)],
+            spacing=12, vertical_alignment=ft.CrossAxisAlignment.END)
+        return panel(ft.Column(
+            [ft.Container(cabecera, padding=ft.Padding(12, 0, 0, 6))]
+            + [fila_hoy(l) for l in lineas_hoy], spacing=2))
+
     def pintar_sugerencias(rec):
         """Sugerencias: arriba las maratones; debajo, estanterías sin fin y distintas en cada
         visita (sugerencias.py), que se van calculando en segundo plano según bajas."""
@@ -4143,6 +4253,7 @@ def main(page: ft.Page):
         lista.controls.append(ft.Row([enlace("Otras sugerencias",
                                              lambda e: mostrar("Sugerencias"))],
                                      alignment=ft.MainAxisAlignment.END))
+        lista.controls.append(bloque_hoy(rec, baraja))
 
         if not universos.preguntadas():
             hueco = ft.Container()
@@ -4860,6 +4971,7 @@ def main(page: ft.Page):
         drive_en_segundo_plano(con_copia=False)   # trae los votos hechos en el móvil
         jellyfin_en_segundo_plano()               # por si has añadido películas
         enviar_votos_a_fa(espera=0)               # los que quedaran sin pasar a FilmAffinity
+        amigos_si_toca(espera=90)                 # tus amigos, si hace una semana (con sesión)
         comprobar_version()                       # ¿hay una versión nueva publicada?
 
     # ---------- actualizaciones ----------
@@ -5013,6 +5125,10 @@ def main(page: ft.Page):
                     d = r["conexion"]
                     leido = d.get("error") or (d["usuario"], d.get("nombre"),
                                                d.get("almas", []))
+                    if isinstance(leido, tuple):
+                        # Con la sesión recién iniciada: tus amigos (en la bienvenida,
+                        # cuando ya se sabe quién eres, al pulsar «Empezar»)
+                        amigos_si_toca(hay_sesion=True, espera=3)
             except (OSError, ValueError, KeyError) as error:
                 leido = f"No he podido conectar con FilmAffinity ({error})."
             finally:
@@ -5233,6 +5349,7 @@ def main(page: ft.Page):
                 return
             guardar_lo_elegido()
             config.guardar("primera_descarga", "en_curso")
+            amigos_si_toca(hay_sesion=True, espera=20)
             estado["modo"] = "primera"
             sync_boton.visible = True
             sync_boton.update()
