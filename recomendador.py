@@ -1320,7 +1320,24 @@ class Recomendador:
             "poster": self.poster(pid),
             "url": f"https://www.filmaffinity.com/es/film{pid}.html",
             "jellyfin": self.jellyfin.get(pid, {}).get("jf"),
+            **self._ids_externos(pid),
         }
+
+    def _ids_externos(self, pid):
+        """TMDb e IMDb de la película (para encontrarla en los Jellyfin de tus amigos)."""
+        ids = {"tmdb_id": None, "imdb": None, "serie": False}
+        try:
+            fila = self.bd.execute("SELECT tmdb_id, tipo FROM tmdb WHERE fa_id = ?",
+                                   (pid,)).fetchone()
+            if fila:
+                ids["tmdb_id"], ids["serie"] = fila[0], fila[1] == "serie"
+            fila = self.bd.execute("SELECT imdb FROM correspondencias WHERE fa_id = ?",
+                                   (pid,)).fetchone()
+            if fila:
+                ids["imdb"] = fila[0]
+        except sqlite3.OperationalError:
+            pass
+        return ids
 
     def refrescar_pelicula(self, pid):
         """Tras completar una película con TMDb al momento (al_momento.py): relee sus datos

@@ -823,6 +823,66 @@ def main(page: ft.Page):
             bgcolor=JELLYFIN, border_radius=4, padding=ft.Padding(8, 3, 10, 3),
             url=jellyfin.enlace(jf_id), tooltip="Abrir en tu Jellyfin")
 
+    def bloque_ver_vlc(pid, f):
+        """«Ver en VLC» por cada Jellyfin conectado (el tuyo, el de un amigo...) en el que
+        está la película. Se busca en segundo plano para no frenar la ficha."""
+        caja = ft.Column(spacing=6)
+        if not jellyfin.puede_reproducir():
+            if f.get("jellyfin"):
+                caja.controls.append(boton_jellyfin(f["jellyfin"]))
+            return caja
+        caja.controls.append(ft.Text("Buscando en tus Jellyfin...", size=12, color=GRIS))
+
+        def buscar():
+            try:
+                sitios = jellyfin.donde_esta(f, f.get("jellyfin"))
+            except Exception as error:
+                print("jellyfin donde_esta:", repr(error))
+                sitios = []
+            varios = len(jellyfin.servidores()) > 1
+            controles = []
+            for sitio in sitios:
+                nombre = sitio["servidor"].get("nombre") or "Jellyfin"
+                controles.append(ft.FilledButton(
+                    "Ver en VLC" + (f" · {nombre}" if varios else ""),
+                    icon=ft.Icons.PLAY_ARROW,
+                    style=ft.ButtonStyle(bgcolor=JELLYFIN, color="#ffffff"),
+                    tooltip=f"En {nombre}: el archivo original si tu conexión da, y si no, "
+                            "una calidad que quepa. Sigue por donde lo dejaste.",
+                    on_click=lambda e, s=sitio: ver_en_vlc(pid, s)))
+            if not sitios and f.get("jellyfin"):
+                controles.append(boton_jellyfin(f["jellyfin"]))
+            caja.controls = controles
+            try:
+                caja.update()
+            except Exception:
+                pass
+        en_hilo(buscar)
+        return caja
+
+    def ver_en_vlc(pid, sitio):
+        """Abre VLC y lo vigila (jellyfin.SesionVLC). Al acabar la película, pide la nota."""
+        def al_terminar(vista, posicion, rep):
+            if not vista or pid <= 0 or not estado.get("rec"):
+                return
+            try:
+                f = estado["rec"].ficha(pid)
+                if f.get("tu_nota") is not None:
+                    avisar_barra(f"Has terminado «{rep['titulo']}». Marcada como vista "
+                                 "en Jellyfin.")
+                    return
+                page.show_dialog(ft.AlertDialog(
+                    title=ft.Text(f"¿Qué te ha parecido «{f['titulo']}»?"),
+                    content=ft.Container(bloque_voto(pid, f), width=420),
+                    actions=[ft.TextButton("Luego", on_click=lambda e: page.pop_dialog())]))
+            except Exception as error:
+                print("votar tras VLC:", repr(error))
+        try:
+            jellyfin.SesionVLC(sitio["item"], avisar=avisar_barra, al_terminar=al_terminar,
+                               servidor=sitio["servidor"]).empezar()
+        except jellyfin.ErrorJellyfin as error:
+            avisar_barra(str(error))
+
     def fila(r, derecha=None):
         """Fila compacta: póster pequeño, título y datos; al pulsar abre la ficha."""
         detalle = " · ".join(str(x) for x in (r.get("anio"), r.get("pais"), r.get("directores"))
@@ -1035,8 +1095,7 @@ def main(page: ft.Page):
             izquierda.append(ft.Text(f"Antes le diste: {antes}", size=12, color=GRIS))
         if f["nota_tmdb"]:
             izquierda.append(ft.Text(f"TMDb: {nota_es(f['nota_tmdb'])}", size=12, color=GRIS))
-        if f.get("jellyfin"):
-            izquierda.append(boton_jellyfin(f["jellyfin"]))
+        izquierda.append(bloque_ver_vlc(pid, f))
 
         # Columna derecha: ficha técnica
         def enlaces_etiquetas():
@@ -5982,6 +6041,72 @@ def main(page: ft.Page):
             aviso,
         ], spacing=8)
 
+    def panel_servidores_jellyfin():
+        """Los Jellyfin donde puedes ver películas con «Ver en VLC»: el tuyo y los de tus
+        amigos (con la dirección, el usuario y la contraseña que te den)."""
+        lista = ft.Column(spacing=4)
+        aviso_jf = parrafo("", AZUL, 13)
+        url = ft.TextField(label="Dirección (p. ej. http://jellyfin.de-un-amigo.es:8096)",
+                           dense=True, width=420, text_size=13, bgcolor=PANEL,
+                           border_color=LINEA, border_radius=12)
+        usuario = ft.TextField(label="Usuario", dense=True, width=200, text_size=13,
+                               bgcolor=PANEL, border_color=LINEA, border_radius=12)
+        clave = ft.TextField(label="Contraseña", dense=True, width=200, text_size=13,
+                             password=True, can_reveal_password=True, bgcolor=PANEL,
+                             border_color=LINEA, border_radius=12)
+
+        def pintar_lista():
+            filas = []
+            for s in jellyfin.servidores():
+                quien = f" · como {s['usuario']}" if s.get("usuario") else ""
+                filas.append(ft.Row([
+                    ft.Icon(ft.Icons.DNS_OUTLINED, size=16, color=JELLYFIN),
+                    ft.Text(f"{s.get('nombre') or s['url']}{quien}", size=13, color=TEXTO),
+                    ft.Text(s["url"], size=12, color=GRIS),
+                    ft.Text("(del apartado Jellyfin de abajo)", size=12, color=GRIS)
+                    if s.get("env") else
+                    enlace("Quitar", lambda e, i=s.get("id"): quitar(i))],
+                    spacing=8, wrap=True))
+            lista.controls = filas or [parrafo("Aún no hay ninguno.", GRIS, 13)]
+
+        def quitar(servidor_id):
+            jellyfin.quitar_servidor(servidor_id)
+            pintar_lista()
+            lista.update()
+
+        def conectar_jf(e=None):
+            aviso_jf.value = "Conectando..."
+            aviso_jf.color = AZUL
+            aviso_jf.update()
+
+            def tarea():
+                try:
+                    s = jellyfin.iniciar_sesion(url.value, usuario.value, clave.value)
+                    aviso_jf.value = f"Conectado a «{s['nombre']}» como {s['usuario']}."
+                    aviso_jf.color = AZUL
+                    url.value = usuario.value = clave.value = ""
+                    pintar_lista()
+                except jellyfin.ErrorJellyfin as error:
+                    aviso_jf.value = str(error)
+                    aviso_jf.color = CAJA_TUYA
+                try:
+                    page.update()
+                except Exception:
+                    pass
+            en_hilo(tarea)
+
+        pintar_lista()
+        return ft.Column([
+            parrafo("Con un Jellyfin conectado, la ficha de cada película que esté en él "
+                    "tiene «Ver en VLC»: abre el archivo original (o una calidad que quepa en "
+                    "tu conexión), con subtítulos, sigue por donde lo dejaste y le cuenta a "
+                    "Jellyfin hasta dónde llegaste. Sirve el tuyo y el de cualquier amigo que "
+                    "te dé usuario: Kinora busca la película en todos. Hace falta VLC "
+                    "(videolan.org).", GRIS, 13),
+            lista, url, ft.Row([usuario, clave, ft.Button("Conectar", on_click=conectar_jf)],
+                               spacing=10, wrap=True),
+            aviso_jf], spacing=8)
+
     def abrir_ajustes():
         env = config.leer_env()
         aviso = parrafo("", AZUL, 13)
@@ -6240,6 +6365,7 @@ def main(page: ft.Page):
                 jf_url, ft.Row([jf_clave, jf_usuario], spacing=12, wrap=True),
                 ft.Row([enlace("Guardar y probar la conexión", lambda e: probar_jellyfin())]),
             ], spacing=8), "Jellyfin"),
+            panel(panel_servidores_jellyfin(), "Ver en VLC: tus servidores de Jellyfin"),
             panel(ft.Column([
                 parrafo("Para la copia de seguridad y para tener lo mismo en el ordenador y en "
                         "el móvil. Las claves salen de un proyecto de Google Cloud con la API "
