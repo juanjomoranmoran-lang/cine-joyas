@@ -2,6 +2,7 @@
 Kinora: «Hoy en Kinora», unas pocas líneas arriba en Sugerencias que cambian cada día.
 
   - Votos recientes de tus amigos de lo que no has visto («Travis le ha dado un 9 a…»).
+  - Lo más jugoso del muro de tus amigos (muro.py): rachas, desacuerdos, coincidencias.
   - Películas que suben a lo alto de tus recomendaciones (comparando con otro día).
   - Llegadas: lo que acaba de llegar gratis o a tus plataformas (donde_ver.llegadas).
   - El reencuentro del día (de «Volver a ver») y cómo va uno de tus retos.
@@ -34,6 +35,7 @@ DIAS_LLEGADAS = 10
 DIAS_EXTRA = 2          # lo que apunten otros módulos se enseña hoy y mañana
 CLAVE_TOP = "hoy_top"   # ajuste: lo más alto de tus recomendaciones, de hoy y de otro día
 TOP_HOY, TOP_ANTES = 10, 30
+TIPOS_AMIGOS = ("amigos", "racha", "desacuerdo", "coincide")
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS hoy_lineas (
@@ -172,6 +174,38 @@ def de_amigos(rec, hoy, azar, cuantas=2):
                      + " han votado ")
             despues = _anio(anio) + "."
         salida.append(linea("amigos", antes, pid, titulo, despues, peso=6))
+    return salida
+
+
+def del_muro(rec, hoy, cuantas=2):
+    """Lo más jugoso del muro de tus amigos de los últimos días."""
+    import muro
+    m = muro.Muro(rec, hoy)
+    salida = []
+    for _, e in m.jugosas(cuantas=cuantas):
+        cuando = muro.cuando(e["fecha"], hoy)
+        cuando = f"{cuando}, " if cuando else ""
+        if e["tipo"] == "racha":
+            salida.append(linea("racha", e["texto"], None, None, "", peso=6))
+            continue
+        titulo, anio = m.titulo(e["pid"])
+        nombre, nota = e["nombre"], e["nota"]
+        if e["clase"] == "desacuerdo":
+            tuya = muro._num(rec.votos[e["pid"]][0])
+            salida.append(linea("desacuerdo", f"{cuando}{nombre} le dio un {nota} a ",
+                                e["pid"], titulo, f"{_anio(anio)}; tú, un {tuya}."))
+        elif e["clase"] == "coincide":
+            salida.append(linea("coincide", f"{cuando}{nombre} y tú coincidís: un {nota} a ",
+                                e["pid"], titulo, _anio(anio) + "."))
+        elif e["clase"] == "director":
+            director = (e["comentario"] or "").split(" que vota")[0].replace(
+                "Es la primera de ", "")
+            salida.append(linea("amigos", f"{cuando}{nombre} ha votado ", e["pid"], titulo,
+                                f"{_anio(anio)} con un {nota}: su primera de {director}, "
+                                "que a ti te encanta."))
+    for l in salida:
+        if l["antes"]:
+            l["antes"] = l["antes"][0].upper() + l["antes"][1:]
     return salida
 
 
@@ -328,24 +362,31 @@ def lineas(rec, hoy=None, ruta=RUTA_BD):
             print("hoy:", funcion.__name__, repr(error))
             return []
 
-    nuevas = (probar(de_amigos, rec, hoy, azar)
-              + probar(_extra, hoy, ruta)[:2]
-              + probar(que_suben, rec, hoy, ruta)
-              + probar(llegadas, rec, hoy))
+    de_amigos_ = probar(del_muro, rec, hoy) + probar(de_amigos, rec, hoy, azar)
+    otras = (probar(_extra, hoy, ruta)[:2] + probar(que_suben, rec, hoy, ruta)
+             + probar(llegadas, rec, hoy))
     vistas, salida = set(), []
-    for l in nuevas:
-        if l.get("pid") and l["pid"] in vistas:
-            continue
-        vistas.add(l.get("pid"))
+
+    def poner(l, tope):
+        if len(salida) >= tope or (l.get("pid") and l["pid"] in vistas):
+            return False
+        if l.get("pid"):
+            vistas.add(l["pid"])
         salida.append(l)
-    salida = salida[:LINEAS_MAX - 1]
+        return True
+
+    # Lo nuevo: como mucho 3 líneas de amigos (2 si hay otras novedades), luego lo demás
+    for l in de_amigos_:
+        if len(salida) >= (2 if otras else 3):
+            break
+        poner(l, LINEAS_MAX - 1)
+    for l in otras:
+        poner(l, LINEAS_MAX - 1)
     if not salida:
-        salida = probar(propuesta, rec, hoy, azar)
-    for extra in (probar(reencuentro, rec, hoy, azar), probar(reto, rec, hoy, azar)):
-        for l in extra:
-            if len(salida) < LINEAS_MAX and not (l.get("pid") and l["pid"] in vistas):
-                vistas.add(l.get("pid"))
-                salida.append(l)
+        for l in probar(propuesta, rec, hoy, azar):
+            poner(l, LINEAS_MAX)
+    for l in probar(reencuentro, rec, hoy, azar) + probar(reto, rec, hoy, azar):
+        poner(l, LINEAS_MAX)
     return salida
 
 

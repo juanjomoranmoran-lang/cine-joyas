@@ -8,8 +8,8 @@ Cine Joyas: tus amigos de FilmAffinity y lo que han visto.
     insiste hasta el día siguiente; si FilmAffinity ha frenado, se espera.
   - Sus votos son públicos (userratings.php): los baja el gestor con la misma conexión
     prudente que las almas, como mucho 20 páginas por pasada, salteadas entre lo demás
-    (primero la página 1 de todos, luego la 2...). Ya completos, una vez por semana solo la
-    primera página, ordenada por fecha.
+    (primero la página 1 de todos, luego la 2...). Ya completos, una vez al día solo la
+    primera página, ordenada por fecha (desde la 1.6.1, para que el muro esté al día).
   - Se guardan aparte (votos_amigos), para que no cambien tus recomendaciones: sirven para
     la ficha («Tus amigos») y para «Lo que más gusta a tus amigos».
 Todo va en cine.db: viaja en la copia de Drive.
@@ -31,7 +31,7 @@ from bs4 import BeautifulSoup
 from descargar_votos import RUTA_BD, URL, leer_pagina
 
 URL_AMIGOS = "https://www.filmaffinity.com/es/myfriends.php"
-DIAS_REFRESCO = 7       # votos: la primera página de cada amigo, una vez por semana
+DIAS_REFRESCO = 1       # votos: la primera página de cada amigo, una vez al día (el muro)
 DIAS_LISTA = 7          # la lista de amigos se vuelve a leer sola pasada una semana
 PAGINAS_POR_PASADA = 20  # páginas de votos de amigos, como mucho, en cada pasada del gestor
 HORAS_TRAS_FRENO = 12   # como el gestor: tras un freno de FilmAffinity no se le pide nada
@@ -285,7 +285,7 @@ def _guardar_votos(bd, uid, votos):
 def pagina_amigo(con, bd, uid, completa, pagina):
     """Baja UNA página de votos de un amigo (del más reciente al más antiguo):
       - mientras no está completo, la siguiente que le toca (si se corta, sigue por ahí);
-      - ya completo, su primera página por fecha (lo de la última semana, o casi).
+      - ya completo, su primera página por fecha (lo de los últimos días).
     Devuelve False si FilmAffinity no ha contestado bien (para no seguir pidiendo).
     con: la conexión prudente del gestor (su ritmo y su freno)."""
     # Si mientras tanto lo has quitado de tus amigos, no se pide nada

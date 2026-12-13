@@ -37,6 +37,7 @@ import listas
 import retos
 import amigos
 import hoy as hoy_kinora
+import muro as muro_amigos
 import nivel as nivel_rpg
 import recordar
 import sin_fa
@@ -4155,7 +4156,9 @@ def main(page: ft.Page):
     ICONOS_HOY = {"amigos": ft.Icons.GROUP_OUTLINED, "sube": ft.Icons.TRENDING_UP,
                   "llega": ft.Icons.LIVE_TV_OUTLINED, "reencuentro": ft.Icons.REPLAY,
                   "reto": ft.Icons.FLAG_OUTLINED, "propuesta": ft.Icons.AUTO_AWESOME_OUTLINED,
-                  "letterboxd": ft.Icons.STAR_OUTLINE}
+                  "letterboxd": ft.Icons.STAR_OUTLINE, "racha": ft.Icons.LOCAL_FIRE_DEPARTMENT_OUTLINED,
+                  "desacuerdo": ft.Icons.THUMBS_UP_DOWN_OUTLINED,
+                  "coincide": ft.Icons.HANDSHAKE_OUTLINED}
     DIAS_SEMANA = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 
     def fila_hoy(l):
@@ -4169,7 +4172,8 @@ def main(page: ft.Page):
             spans.append(ft.TextSpan(l["despues"]))
         pid = l.get("pid")
         al_pulsar = ((lambda e, p=pid: ir(abrir_ficha, p)) if pid else
-                     (lambda e: ir(abrir_retos)) if l.get("tipo") == "reto" else None)
+                     (lambda e: ir(abrir_retos)) if l.get("tipo") == "reto" else
+                     (lambda e: ir(abrir_muro)) if l.get("tipo") == "racha" else None)
         caja = ft.Container(
             padding=ft.Padding(12, 10, 12, 10), border_radius=14, ink=False,
             on_click=al_pulsar,
@@ -4190,6 +4194,79 @@ def main(page: ft.Page):
             caja.on_hover = al_pasar
         return caja
 
+    # ---------- el muro de tus amigos (muro.py) ----------
+
+    def hay_muro():
+        try:
+            bd = amigos.conectar()
+            try:
+                return bool(bd.execute("SELECT 1 FROM votos_amigos LIMIT 1").fetchone())
+            finally:
+                bd.close()
+        except Exception:
+            return False
+
+    def fila_muro(m, e):
+        """Una entrada del muro: cabecera de día, racha o voto (póster, quién, nota y el
+        comentario); el voto abre la ficha."""
+        if e["tipo"] == "dia":
+            return ft.Container(titulo_bloque(e["texto"]), padding=ft.Padding(4, 14, 0, 0))
+        if e["tipo"] == "racha":
+            return ft.Container(
+                padding=ft.Padding(14, 10, 14, 10), border_radius=14, bgcolor=TONO_SUAVE,
+                content=ft.Row([ft.Icon(ft.Icons.LOCAL_FIRE_DEPARTMENT_OUTLINED, color=AZUL,
+                                        size=20),
+                                ft.Text(e["texto"], size=14, color=TEXTO, expand=True)],
+                               spacing=12))
+        titulo, anio = m.titulo(e["pid"])
+        nota_caja = ft.Container(
+            ft.Text(str(e["nota"]), size=15, weight=ft.FontWeight.BOLD,
+                    color=SOBRE_ACENTO if e["nota"] >= 8 else SOBRE_OSCURO),
+            width=40, height=34, border_radius=8, alignment=ft.Alignment(0, 0),
+            bgcolor=CAJA_TUYA if e["nota"] >= 8 else CAJA_MEDIA)
+        textos = [ft.Text(spans=[
+            ft.TextSpan(e["nombre"], style=ft.TextStyle(weight=ft.FontWeight.W_600)),
+            ft.TextSpan(" votó "),
+            ft.TextSpan(titulo, style=ft.TextStyle(color=AZUL, weight=ft.FontWeight.W_600)),
+            ft.TextSpan(f" ({anio})" if anio else "")], size=14, color=TEXTO)]
+        if e.get("comentario"):
+            textos.append(ft.Text(e["comentario"], size=12, color=GRIS,
+                                  italic=e.get("clase") not in ("desacuerdo", "coincide")))
+        caja = ft.Container(
+            padding=ft.Padding(10, 8, 14, 8), border_radius=14, bgcolor=PANEL,
+            border=ft.Border.all(1, LINEA),
+            on_click=lambda ev, p=e["pid"]: ir(abrir_ficha, p),
+            content=ft.Row([poster(estado["rec"].poster(e["pid"]), 46, 69),
+                            ft.Column(textos, spacing=3, expand=True,
+                                      alignment=ft.MainAxisAlignment.CENTER),
+                            nota_caja],
+                           spacing=14, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+        def al_pasar(ev):
+            caja.bgcolor = PANEL_ALTO if ev.data in (True, "true") else PANEL
+            caja.update()
+        caja.on_hover = al_pasar
+        return caja
+
+    def abrir_muro():
+        """Lo que han votado tus amigos, del más nuevo al más antiguo, agrupado por días y
+        con algo de cotilleo. Se va cargando al bajar (scroll infinito)."""
+        rec = estado["rec"]
+        m = muro_amigos.Muro(rec)
+        todo = m.con_cabeceras()
+        cabeza = [ft.Row([boton_volver()]),
+                  ft.Text("Actividad de tus amigos", size=26, weight=ft.FontWeight.BOLD,
+                          color=TEXTO),
+                  parrafo("Lo que han ido votando tus amigos de FilmAffinity, con lo que tú "
+                          "opinas de cada una. Sus votos se miran una vez al día.", GRIS, 13)]
+        if not todo:
+            cabeza.append(parrafo("Aún no tengo votos de tus amigos: van llegando poco a "
+                                  "poco, unas páginas cada vez.", GRIS, 14))
+        primeras = 40
+        pintar_vista(cabeza + [fila_muro(m, e) for e in todo[:primeras]])
+        estado["mas"] = todo[primeras:]
+        estado["hacer_tarjeta"] = lambda e: fila_muro(m, e)
+
     def bloque_hoy(rec, baraja):
         """Arriba en Sugerencias: unas pocas líneas que cambian cada día (hoy.py). Se
         calculan aquí mismo (son unas décimas de segundo; en otro hilo chocarían con el
@@ -4206,12 +4283,16 @@ def main(page: ft.Page):
                 lineas_hoy = []
             estado["hoy_kinora"] = (hoy_d, time.time(), lineas_hoy)
         if not lineas_hoy:
+            if hay_muro():
+                return ft.Row([enlace("Actividad de tus amigos", lambda e: ir(abrir_muro))])
             return ft.Container(visible=False)
         baraja.apartar(l["pid"] for l in lineas_hoy if l.get("pid"))
         cabecera = ft.Row([
             ft.Text("Hoy en Kinora", size=17, weight=ft.FontWeight.BOLD, color=TEXTO),
             ft.Text(f"{DIAS_SEMANA[hoy_d.weekday()]}, {fecha_larga(hoy_d.isoformat())[:-8]}",
-                    size=13, color=GRIS)],
+                    size=13, color=GRIS, expand=True)]
+            + ([enlace("Actividad de tus amigos", lambda e: ir(abrir_muro))]
+               if hay_muro() else []),
             spacing=12, vertical_alignment=ft.CrossAxisAlignment.END)
         return panel(ft.Column(
             [ft.Container(cabecera, padding=ft.Padding(12, 0, 0, 6))]
@@ -6190,6 +6271,9 @@ def main(page: ft.Page):
             foto("4-sugerencias", 12)
             ir(abrir_ajustes)
             foto("5-ajustes", 4)
+            if hay_muro():
+                ir(abrir_muro)
+                foto("6-muro", 5)
             estado["modo"] = "bienvenida"
             estado["actual"] = None
             estado["pila"].clear()

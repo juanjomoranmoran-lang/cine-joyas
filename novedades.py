@@ -15,6 +15,17 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.6.1", [
+        "«Actividad de tus amigos»: lo que van votando tus amigos de FilmAffinity, del más "
+        "nuevo al más antiguo y agrupado por días (hoy, ayer, esta semana...), con su "
+        "póster y su nota. Se abre desde «Hoy en Kinora», en Sugerencias.",
+        "Con algo de cotilleo: si coincidís («los dos le disteis un 9»), si no podéis estar "
+        "más lejos, las rachas («Bitax lleva 6 películas este fin de semana») y la primera "
+        "película que vota de un director que te encanta.",
+        "Lo más jugoso también sale en «Hoy en Kinora».",
+        "Los votos de tus amigos se miran una vez al día, para que «ayer» sea ayer de "
+        "verdad.",
+    ]),
     ("1.6.0", [
         "Cine Joyas ahora se llama Kinora, con un aspecto nuevo: tema oscuro por defecto, "
         "letra Outfit y acento ámbar. Si lo prefieres claro, o igual que Windows, se cambia "
