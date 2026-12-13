@@ -580,6 +580,7 @@ def main(page: ft.Page):
                 sincronizar()
             except Exception as error:
                 aviso(str(error) or "No se ha podido enlazar.")
+                mostrar()
         en_hilo(tarea)
 
     def pedir_codigo():
