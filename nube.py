@@ -161,11 +161,11 @@ def conectar(avisar=_nada, abrir=None):
                 return
             resultado.update(datos)
             bien = "code" in datos and datos.get("state") == marca
-            texto = ("Listo: Cine Joyas ya puede guardar sus copias en tu Google Drive. "
+            texto = ("Listo: Kinora ya puede guardar sus copias en tu Google Drive. "
                      "Puedes cerrar esta pestaña." if bien else
                      "No se ha dado el permiso. Puedes cerrar esta pestaña.")
             cuerpo = (f"<html><meta charset='utf-8'><body style='font-family:sans-serif;"
-                      f"padding:40px'><h2>Cine Joyas</h2><p>{texto}</p></body></html>")
+                      f"padding:40px'><h2>Kinora</h2><p>{texto}</p></body></html>")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()

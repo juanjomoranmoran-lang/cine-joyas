@@ -139,18 +139,18 @@ JS_NOTA = """
 # Lo que se ve en la ventanita mientras llega FilmAffinity: así aparece al momento, sin
 # esperar a que cargue la página (que en un equipo modesto puede tardar varios segundos)
 HTML_CARGANDO = """<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-html,body{height:100%;margin:0;background:#eceef2;font-family:'Segoe UI',sans-serif}
+html,body{height:100%;margin:0;background:#0B0B0C;font-family:'Outfit','Segoe UI',sans-serif}
 .c{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center}
-.t{color:#1f3a63;font-size:20px;font-weight:600;margin-bottom:8px}
-.s{color:#666;font-size:14px;max-width:360px;text-align:center;line-height:1.4}
-.r{width:28px;height:28px;border:3px solid #c9d3e3;border-top-color:#1f3a63;border-radius:50%;
+.t{color:#F4F1EA;font-size:20px;font-weight:600;margin-bottom:8px}
+.s{color:#A29D94;font-size:14px;max-width:360px;text-align:center;line-height:1.4}
+.r{width:28px;height:28px;border:3px solid #26262C;border-top-color:#FFAA1F;border-radius:50%;
    animation:g 1s linear infinite;margin-bottom:18px}
 @keyframes g{to{transform:rotate(360deg)}}
 </style></head><body><div class="c"><div class="r"></div>
 <div class="t">Cargando FilmAffinity...</div>
 <div class="s">{texto}</div></div></body></html>"""
 TEXTO_ENTRAR = ("En un momento verás el inicio de sesión de FilmAffinity. "
-                "Cine Joyas no ve tu contraseña.")
+                "Kinora no ve tu contraseña.")
 
 
 def ventana_propia():

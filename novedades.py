@@ -28,11 +28,11 @@ NOVEDADES = [
         "ficha y la estantería «Por su look» en Sugerencias.",
         "Tus amigos de FilmAffinity: en cada ficha, cuáles la han visto y su nota, y «Lo que "
         "más gusta a tus amigos» en Sugerencias.",
-        "Cine Joyas sin FilmAffinity: para quien no tiene cuenta. Eliges tus géneros, "
+        "Kinora sin FilmAffinity: para quien no tiene cuenta. Eliges tus géneros, "
         "votas películas conocidas de una cuadrícula y con 20 votos te recomienda a partir "
         "de TMDb, con el porqué de cada una.",
         "Aviso legal y atribuciones (con el logo de TMDB y JustWatch) en Ajustes > Acerca "
-        "de Cine Joyas y en la bienvenida.",
+        "de Kinora y en la bienvenida.",
     ]),
     ("1.4.0", [
         "Dónde verla: en cada ficha, las plataformas de España donde está, separadas en "

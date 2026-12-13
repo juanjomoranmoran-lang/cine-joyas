@@ -19,7 +19,7 @@ except Exception:            # sin pystray o sin Pillow: el gestor funciona igua
     pystray = None
 
 _icono = None
-_titulo = "Cine Joyas · actualizando en segundo plano"
+_titulo = "Kinora · actualizando en segundo plano"
 
 
 def _imagen():
@@ -30,7 +30,7 @@ def _imagen():
                 return Image.open(ruta)
             except OSError:
                 pass
-    return Image.new("RGB", (64, 64), "#1f3a5f")
+    return Image.new("RGB", (64, 64), "#0B0B0C")
 
 
 def abrir_aplicacion():
@@ -53,7 +53,7 @@ def iniciar(al_revisar, al_detener, visible=True):
         al_detener()
 
     menu = pystray.Menu(
-        pystray.MenuItem("Abrir Cine Joyas", lambda i, _: abrir_aplicacion(), default=True),
+        pystray.MenuItem("Abrir Kinora", lambda i, _: abrir_aplicacion(), default=True),
         pystray.MenuItem("Revisar ahora", lambda i, _: al_revisar()),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Detener y cerrar del todo", detener),
@@ -77,7 +77,7 @@ def mostrar(si):
 def titulo(texto):
     """Lo que se lee al pasar el ratón por el icono (Windows lo corta a 127 caracteres)."""
     global _titulo
-    _titulo = f"Cine Joyas · {texto}"[:120]
+    _titulo = f"Kinora · {texto}"[:120]
     if _icono is not None:
         try:
             _icono.title = _titulo

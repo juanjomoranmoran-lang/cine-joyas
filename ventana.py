@@ -1,6 +1,7 @@
 """
-Cine Joyas: ventana de escritorio, versión 0.13 (bienvenida para cualquier usuario y ajustes).
-Estilo claro de ficha clásica: barra azul, paneles blancos, enlaces en azul y cajas de nota.
+Kinora: ventana de escritorio.
+Aspecto de la marca Kinora: tema oscuro por defecto (claro opcional en Ajustes), letra
+Outfit, acento ámbar, tarjetas redondeadas y auroras de fondo (assets/).
 
 Uso:  python ventana.py
 """
@@ -10,6 +11,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -41,25 +43,153 @@ from progreso import PASOS, Progreso
 
 from recomendador import Recomendador, opciones_vacias, nota_corta, fecha_larga, sin_acentos
 
-# ---------- paleta ----------
-FONDO = "#eceef1"        # fondo general
-PANEL = "#ffffff"        # paneles y tarjetas
-BARRA = "#1f3d66"        # barra superior
-PESTANAS = "#dfe5ec"     # barra de secciones
-TEXTO = "#222222"
-GRIS = "#6b6b6b"
-ETIQUETA = "#555555"     # nombres de los campos de la ficha
-AZUL = "#1f5aa6"         # enlaces
-AZUL_OSCURO = "#0b2a55"  # enlaces al pasar el ratón
-JELLYFIN = "#7b4fb0"     # morado de Jellyfin
-LINEA = "#d9dde2"
-CAJA_MEDIA = "#2f6aa8"   # caja de la nota media
-CAJA_TUYA = "#d2561d"    # caja de tu nota
+# ---------- paleta (marca Kinora) ----------
+# Dos paletas: oscura (por defecto) y clara. Se elige al abrir la ventana según Ajustes
+# («tema»: oscuro, claro o sistema) y aplicar_paleta() deja sus valores en estas constantes.
+PALETAS = {
+    "oscuro": dict(
+        FONDO="#0B0B0C",        # fondo general (negro de la marca)
+        PANEL="#16161A",        # paneles y tarjetas
+        PANEL_ALTO="#1E1E23",   # chips, campos y cabeceras de panel
+        BARRA="#00000000",      # barra superior: transparente, sobre la aurora
+        PESTANAS="#1E1E23",     # cabecera de los paneles
+        TEXTO="#F4F1EA",        # crema
+        GRIS="#A29D94",         # texto secundario, gris cálido
+        ETIQUETA="#BDB7AC",     # nombres de los campos de la ficha
+        AZUL="#FFAA1F",         # enlaces y acento (ámbar dorado)
+        AZUL_OSCURO="#FFC766",  # enlaces al pasar el ratón
+        JELLYFIN="#9D72D9",
+        LINEA="#26262C",        # bordes sutiles
+        CAJA_MEDIA="#2C2C33",   # caja de la nota media
+        CAJA_TUYA="#FFAA1F",    # caja de tu nota
+        NARANJA="#FFAA1F",      # progreso
+        VERDE="#5CC48C",        # pasos terminados
+        SOBRE_ACENTO="#0B0B0C",  # texto sobre ámbar
+        SOBRE_OSCURO="#F4F1EA",  # texto sobre cajas oscuras
+        HUECO="#1E1E23",        # póster que falta
+        PISTA="#2A2A31",        # fondo de las barras de progreso
+        AVISO_FONDO="#1D1810",  # avisos (afinando, versión nueva)
+        AVISO_BORDE="#3A2D15",
+        AVISO_TEXTO="#F2C77A",
+        DESACTIVADO="#2A2A30",
+        DESACTIVADO_TEXTO="#77736B",
+        FOCO="#FFAA1F",
+        TONO_SUAVE="#211B11",   # fondo tintado de ámbar (columna central del árbol)
+    ),
+    "claro": dict(
+        FONDO="#F4F1EA",        # crema de la marca
+        PANEL="#FFFDF8",
+        PANEL_ALTO="#EEE9DF",
+        BARRA="#00000000",
+        PESTANAS="#EEE9DF",
+        TEXTO="#0B0B0C",
+        GRIS="#6E6960",
+        ETIQUETA="#57524A",
+        AZUL="#A86800",         # enlaces: ámbar oscurecido para que se lea sobre crema
+        AZUL_OSCURO="#7A4B00",
+        JELLYFIN="#7B4FB0",
+        LINEA="#E4DED2",
+        CAJA_MEDIA="#26262B",
+        CAJA_TUYA="#E59400",
+        NARANJA="#E59400",
+        VERDE="#2E8B57",
+        SOBRE_ACENTO="#0B0B0C",
+        SOBRE_OSCURO="#F4F1EA",
+        HUECO="#E6E0D4",
+        PISTA="#E6E0D4",
+        AVISO_FONDO="#FBEFD6",
+        AVISO_BORDE="#F0D9A8",
+        AVISO_TEXTO="#6B4300",
+        DESACTIVADO="#E2DDD2",
+        DESACTIVADO_TEXTO="#A39E94",
+        FOCO="#E59400",
+        TONO_SUAVE="#FBF0DA",
+    ),
+}
+TEMA = "oscuro"
+globals().update(PALETAS[TEMA])
+# Solo para revisar el aspecto: con KINORA_CAPTURAS=<carpeta> la ventana recorre sus
+# pantallas, guarda una captura de cada una y se cierra, sin lanzar el gestor ni hablar
+# con FilmAffinity. KINORA_TEMA fuerza «oscuro» o «claro» sin tocar los ajustes.
+CAPTURAS = os.environ.get("KINORA_CAPTURAS")
 POSTER_GRANDE = "https://image.tmdb.org/t/p/w342"
 FOTO_GRANDE = "https://image.tmdb.org/t/p/w185"
-NARANJA = "#f08a4b"      # progreso de la sincronización
-VERDE = "#2e8b57"        # pasos terminados
-FUENTE = "Segoe UI"
+FUENTE = "Outfit"
+ASSETS = config.CARPETA_APP / "assets"
+FUENTES = {"Outfit": "fonts/Outfit-Regular.ttf",
+           "Outfit Medium": "fonts/Outfit-Medium.ttf",
+           "Outfit SemiBold": "fonts/Outfit-SemiBold.ttf",
+           "Outfit Bold": "fonts/Outfit-Bold.ttf"}
+AURORAS = {"oscuro": ["aurora/aurora-oscura-1.jpg", "aurora/aurora-oscura-2.jpg",
+                      "aurora/aurora-oscura-3.jpg"],
+           "claro": ["aurora/aurora-clara-1.jpg", "aurora/aurora-clara-2.jpg"]}
+
+
+def tema_del_sistema():
+    """«oscuro» o «claro», según el modo de las aplicaciones de Windows."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            return "claro" if winreg.QueryValueEx(k, "AppsUseLightTheme")[0] else "oscuro"
+    except (OSError, ImportError):
+        return "oscuro"
+
+
+def aplicar_paleta(preferencia):
+    """Deja en las constantes de color la paleta elegida (oscuro, claro o sistema)."""
+    global TEMA
+    TEMA = tema_del_sistema() if preferencia == "sistema" else (
+        preferencia if preferencia in PALETAS else "oscuro")
+    globals().update(PALETAS[TEMA])
+    return TEMA
+
+
+def texto_sobre(fondo):
+    """Color del texto que va encima de un fondo de la paleta: negro sobre el ámbar,
+    crema sobre las cajas oscuras."""
+    if fondo in (CAJA_TUYA, NARANJA, "#FFAA1F", "#E59400"):
+        return SOBRE_ACENTO
+    return "#FFFFFF" if fondo in (VERDE, JELLYFIN) else SOBRE_OSCURO
+
+
+# Outfit va en cuatro archivos (un peso cada uno): un texto en negrita usa el archivo
+# SemiBold en vez de engordar el Regular, que se ve borroso.
+_FAMILIA_POR_PESO = {
+    ft.FontWeight.W_500: "Outfit Medium",
+    ft.FontWeight.W_600: "Outfit SemiBold",
+    ft.FontWeight.BOLD: "Outfit SemiBold",
+    ft.FontWeight.W_700: "Outfit SemiBold",
+    ft.FontWeight.W_800: "Outfit Bold",
+    ft.FontWeight.W_900: "Outfit Bold",
+}
+_antes_texto = ft.Text.before_update
+
+
+def _texto_con_peso(self):
+    _antes_texto(self)
+    auto = getattr(self, "_familia_auto", None)
+    if self.font_family is None or (auto and self.font_family == auto):
+        familia = _FAMILIA_POR_PESO.get(self.weight)
+        if familia or auto:
+            self.font_family = familia
+            self._familia_auto = familia
+
+
+ft.Text.before_update = _texto_con_peso
+
+_antes_contenedor = ft.Container.before_update
+
+
+def _contenedor_redondeado(self):
+    """Paneles y tarjetas con esquinas redondeadas, al estilo de la marca, sin tener que
+    repetirlo en cada uno."""
+    _antes_contenedor(self)
+    if self.border_radius is None and self.bgcolor in (PANEL, PANEL_ALTO, HUECO):
+        self.border_radius = 16
+
+
+ft.Container.before_update = _contenedor_redondeado
 
 SECCIONES = [
     ("Recomendadas", {}),
@@ -87,7 +217,7 @@ TOPE_LISTA = 1000
 
 
 AVISO_LEGAL = (
-    "Cine Joyas es un proyecto personal y sin ánimo de lucro. No está afiliado a "
+    "Kinora es un proyecto personal y sin ánimo de lucro. No está afiliado a "
     "FilmAffinity ni cuenta con su aval. Usa tu propia cuenta: tus datos se guardan solo en "
     "tu equipo y, si lo activas, en tu Google Drive. No redistribuye datos de FilmAffinity.")
 ATRIBUCION_TMDB = ("This product uses the TMDB API but is not endorsed or certified by "
@@ -138,6 +268,47 @@ def despertar_al_actualizar(page):
     conexion.send_message = enviar_y_despertar
 
 
+def tema_kinora():
+    """Tema de Material con los colores de la marca (para diálogos, menús, interruptores,
+    campos de texto...). Se construye con la paleta ya aplicada."""
+    oscuro = TEMA == "oscuro"
+    esquema = ft.ColorScheme(
+        primary=CAJA_TUYA, on_primary=SOBRE_ACENTO,
+        primary_container=AVISO_FONDO, on_primary_container=TEXTO,
+        secondary=AZUL, on_secondary=SOBRE_ACENTO,
+        secondary_container=PANEL_ALTO, on_secondary_container=TEXTO,
+        tertiary=VERDE, on_tertiary="#FFFFFF",
+        surface=PANEL, on_surface=TEXTO, on_surface_variant=GRIS,
+        surface_tint="#00000000",
+        surface_container_lowest=FONDO, surface_container_low=PANEL,
+        surface_container=PANEL, surface_container_high=PANEL_ALTO,
+        surface_container_highest=PANEL_ALTO,
+        outline=GRIS if not oscuro else "#4A4A52", outline_variant=LINEA,
+        inverse_surface=TEXTO, on_inverse_surface=FONDO, inverse_primary=CAJA_TUYA,
+        shadow="#000000", scrim="#000000")
+    medio = ft.TextStyle(font_family="Outfit Medium")
+    titulo = ft.TextStyle(font_family="Outfit SemiBold")
+    return ft.Theme(
+        font_family=FUENTE, color_scheme=esquema, use_material3=True,
+        scaffold_bgcolor=FONDO, canvas_color=PANEL, card_bgcolor=PANEL,
+        divider_color=LINEA, hint_color=GRIS,
+        hover_color="#14FFFFFF" if oscuro else "#0F000000",
+        splash_color="#1FFFAA1F",
+        text_theme=ft.TextTheme(label_large=medio, label_medium=medio,
+                                title_large=titulo, title_medium=titulo,
+                                headline_small=titulo),
+        tooltip_theme=ft.TooltipTheme(
+            decoration=ft.BoxDecoration(bgcolor=PANEL_ALTO if oscuro else TEXTO,
+                                        border_radius=10),
+            text_style=ft.TextStyle(color=TEXTO if oscuro else FONDO, size=12,
+                                    font_family=FUENTE)),
+        dialog_theme=ft.DialogTheme(bgcolor=PANEL, shape=ft.RoundedRectangleBorder(radius=20)),
+        scrollbar_theme=ft.ScrollbarTheme(
+            thumb_color="#40FFFFFF" if oscuro else "#33000000", radius=8, thickness=6),
+        page_transitions=ft.PageTransitionsTheme(windows=ft.PageTransitionTheme.FADE_FORWARDS),
+    )
+
+
 def main(page: ft.Page):
     despertar_al_actualizar(page)
 
@@ -151,15 +322,18 @@ def main(page: ft.Page):
     # El árbol y la estética de la ficha se buscan a la vez en dos hilos que comparten la
     # conexión a la base de datos: por turnos
     familias = threading.Lock()
-    page.title = "Cine Joyas"
+    aplicar_paleta(os.environ.get("KINORA_TEMA") or config.leer("tema", "oscuro"))
+    page.title = "Kinora"
+    page.fonts = FUENTES
     page.bgcolor = FONDO
-    page.theme_mode = ft.ThemeMode.LIGHT
-    page.theme = ft.Theme(font_family=FUENTE)
+    page.theme_mode = ft.ThemeMode.DARK if TEMA == "oscuro" else ft.ThemeMode.LIGHT
+    page.theme = page.dark_theme = tema_kinora()
     page.padding = 0
     try:
         page.window.width = 1150
         page.window.height = 900
         page.window.icon = str(CARPETA / "icono.ico")
+        page.window.bgcolor = FONDO
     except Exception:
         pass
 
@@ -216,12 +390,13 @@ def main(page: ft.Page):
                         on_scroll=al_desplazar, scroll_interval=150)
     subtitulo = ft.Text("", color=GRIS, size=13, italic=True)
     # Aviso mientras las recomendaciones aún se están afinando (fase inicial)
-    afinando_texto = ft.Text("", size=13, color="#7a3f12")
-    afinando_barra = ft.ProgressBar(width=160, height=6, color=NARANJA, bgcolor="#f6d9c4",
+    afinando_texto = ft.Text("", size=13, color=AVISO_TEXTO)
+    afinando_barra = ft.ProgressBar(width=160, height=6, color=NARANJA, bgcolor=PISTA,
                                     border_radius=3, value=None)
     afinando = ft.Container(
-        visible=False, bgcolor="#fdf0e6", padding=ft.Padding(20, 8, 20, 8),
-        border=ft.Border(bottom=ft.BorderSide(1, "#f3cfb4")),
+        visible=False, bgcolor=AVISO_FONDO, padding=ft.Padding(20, 10, 20, 10),
+        margin=ft.Margin(20, 6, 20, 0), border_radius=14,
+        border=ft.Border.all(1, AVISO_BORDE),
         content=ft.Row([ft.Icon(ft.Icons.AUTO_AWESOME, color=NARANJA, size=18),
                         ft.Container(afinando_texto, expand=True), afinando_barra],
                        spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER))
@@ -232,8 +407,9 @@ def main(page: ft.Page):
     version_barra = ft.ProgressBar(width=160, height=6, color=AZUL, bgcolor=LINEA,
                                    border_radius=3, visible=False)
     aviso_version = ft.Container(
-        visible=False, bgcolor="#e8f0fb", padding=ft.Padding(20, 8, 20, 8),
-        border=ft.Border(bottom=ft.BorderSide(1, "#c9d9f0")),
+        visible=False, bgcolor=AVISO_FONDO, padding=ft.Padding(20, 10, 20, 10),
+        margin=ft.Margin(20, 6, 20, 0), border_radius=14,
+        border=ft.Border.all(1, AVISO_BORDE),
         content=ft.Row([ft.Icon(ft.Icons.SYSTEM_UPDATE_ALT, color=AZUL, size=18),
                         ft.Container(version_texto, expand=True), version_barra,
                         version_acciones],
@@ -297,6 +473,7 @@ def main(page: ft.Page):
             atras.update()
         except Exception:
             pass
+        pintar_aurora()
 
     def boton_volver():
         texto = ("Volver" if estado["pila"] or estado["modo"] != "normal"
@@ -311,20 +488,22 @@ def main(page: ft.Page):
         lista.controls.append(ft.Column(controles, spacing=12,
                                         horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
         subtitulo.value = ""
+        pintar_aurora()
         page.update()
         ir_a_posicion(estado.pop("ir_a_posicion", 0))
 
     # ---------- piezas ----------
 
     def poster(url, ancho=90, alto=135, borde=None):
-        hueco = ft.Container(width=ancho, height=alto, bgcolor="#d7dbe0",
+        hueco = ft.Container(width=ancho, height=alto, bgcolor=HUECO, border_radius=10,
                              alignment=ft.Alignment(0, 0),
                              content=ft.Text("sin póster", color=GRIS, size=11)
                              if ancho >= 80 else None)
         imagen = hueco if not url else ft.Image(
-            src=url, width=ancho, height=alto, fit=ft.BoxFit.COVER, error_content=hueco)
+            src=url, width=ancho, height=alto, fit=ft.BoxFit.COVER, error_content=hueco,
+            border_radius=10 if ancho >= 60 else 6)
         if borde:
-            return ft.Container(content=imagen, border=ft.Border.all(3, borde))
+            return ft.Container(content=imagen, border=ft.Border.all(3, borde), border_radius=12)
         return imagen
 
     def nota_con_fecha(nota, fecha):
@@ -340,7 +519,7 @@ def main(page: ft.Page):
         contenido = [ft.Container(
             width=lado, height=lado * 0.85, bgcolor=color, border_radius=4,
             alignment=ft.Alignment(0, 0),
-            content=ft.Text(texto, color="#ffffff", size=30 if grande else 22,
+            content=ft.Text(texto, color=texto_sobre(color), size=30 if grande else 22,
                             weight=ft.FontWeight.BOLD))]
         if pie:
             contenido.append(ft.Text(pie, size=11, color=GRIS, text_align=ft.TextAlign.CENTER,
@@ -378,10 +557,12 @@ def main(page: ft.Page):
         partes = []
         if titulo:
             partes.append(ft.Container(
-                bgcolor=PESTANAS, padding=ft.Padding(14, 8, 14, 8),
-                content=ft.Text(titulo, size=15, weight=ft.FontWeight.BOLD, color=TEXTO)))
-        partes.append(ft.Container(content=contenido, padding=14))
-        return ft.Container(bgcolor=PANEL, border=ft.Border.all(1, LINEA),
+                padding=ft.Padding(20, 16, 20, 0),
+                content=ft.Text(titulo, size=16, weight=ft.FontWeight.W_600, color=TEXTO)))
+        partes.append(ft.Container(content=contenido,
+                                   padding=ft.Padding(20, 10 if titulo else 18, 20, 18)))
+        return ft.Container(bgcolor=PANEL, border_radius=20,
+                            border=ft.Border.all(1, LINEA),
                             content=ft.Column(partes, spacing=0,
                                               horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
 
@@ -442,7 +623,7 @@ def main(page: ft.Page):
             border=ft.Border.all(1, CAJA_TUYA), alignment=ft.Alignment(0, 0),
             tooltip=f"Votar un {n}", on_click=lambda e: al_pulsar(n),
             content=ft.Text(str(n), size=13, weight=ft.FontWeight.BOLD,
-                            color="#ffffff" if elegida else CAJA_TUYA))
+                            color=SOBRE_ACENTO if elegida else CAJA_TUYA))
 
     def boton_me_interesa(al_pulsar):
         """Añade la película a tu lista «Me interesan»."""
@@ -546,7 +727,7 @@ def main(page: ft.Page):
             if v["nota"] is None:
                 return pintar_acciones()
             acciones.controls = [
-                ft.Text(f"Tu nota: {nota_corta(v['nota'])}", size=13, color=CAJA_TUYA,
+                ft.Text(f"Tu nota: {nota_corta(v['nota'])}", size=13, color=AZUL,
                         weight=ft.FontWeight.BOLD),
                 enlace("Cambiar", la_he_visto),
                 *([] if enlace_retirar else [enlace("Quitar mi nota", lambda e: preguntar_quitar())]),
@@ -716,7 +897,7 @@ def main(page: ft.Page):
                     "¿Quitar tu nota?")
         return [ft.Text(pregunta, size=13, color=TEXTO),
                 ft.Row([ft.Button("Sí, quitarla", on_click=si,
-                                  style=ft.ButtonStyle(bgcolor=CAJA_TUYA, color="#ffffff")),
+                                  style=ft.ButtonStyle(bgcolor=CAJA_TUYA, color=SOBRE_ACENTO)),
                         enlace("Cancelar", lambda e: al_cancelar())], spacing=14,
                        vertical_alignment=ft.CrossAxisAlignment.CENTER)]
 
@@ -751,7 +932,7 @@ def main(page: ft.Page):
                     border=ft.Border.all(1, CAJA_TUYA), alignment=ft.Alignment(0, 0),
                     tooltip=f"Votar un {n}", on_click=lambda e: guardar(n),
                     content=ft.Text(str(n), size=14, weight=ft.FontWeight.BOLD,
-                                    color="#ffffff" if elegida else CAJA_TUYA))
+                                    color=SOBRE_ACENTO if elegida else CAJA_TUYA))
 
             def casillas():
                 return [ft.Row([casilla(n) for n in range(1, 6)], spacing=6),
@@ -784,8 +965,8 @@ def main(page: ft.Page):
                         f"Enviando tu {v['para_fa']} a FilmAffinity..."
                         if estado.get("enviando_votos") else
                         f"Tu {v['para_fa']} aún no está puesto en FilmAffinity.", size=12,
-                        color=CAJA_TUYA, weight=ft.FontWeight.BOLD,
-                        tooltip="Cine Joyas pasa tus votos a FilmAffinity solo, unos segundos "
+                        color=AZUL, weight=ft.FontWeight.BOLD,
+                        tooltip="Kinora pasa tus votos a FilmAffinity solo, unos segundos "
                                 "después de votar. Si no ha podido, lo verás aquí.")
                     rueda = ft.ProgressRing(width=14, height=14, stroke_width=2, visible=False)
 
@@ -1204,7 +1385,7 @@ def main(page: ft.Page):
             mouse_cursor=ft.MouseCursor.GRAB, expand=True)
 
         visor = ft.Container(
-            bgcolor="#111111", border_radius=6, padding=10, height=alto + 20,
+            bgcolor="#111111", border_radius=16, padding=10, height=alto + 20,
             content=ft.Row([flecha(ft.Icons.CHEVRON_LEFT, -1),
                             deslizable,
                             flecha(ft.Icons.CHEVRON_RIGHT, 1)],
@@ -1246,7 +1427,7 @@ def main(page: ft.Page):
                                 visible=False)
         aviso = ft.Text("", size=12, color=GRIS, width=210, visible=False)
         boton = ft.Button("Enviar ahora",
-                          style=ft.ButtonStyle(bgcolor=CAJA_MEDIA, color="#ffffff"))
+                          style=ft.ButtonStyle(bgcolor=CAJA_MEDIA, color=SOBRE_OSCURO))
 
         def al_terminar(texto, bien):
             rueda.visible = False
@@ -1378,7 +1559,7 @@ def main(page: ft.Page):
 
     def permitir_al_frente(pid):
         """Windows solo deja ponerse delante al programa que está delante: la ventana de
-        Cine Joyas le cede ese permiso al ayudante, para que su ventanita de FilmAffinity
+        Kinora le cede ese permiso al ayudante, para que su ventanita de FilmAffinity
         (iniciar sesión) salga en primer plano y no escondida detrás."""
         if os.name != "nt":
             return
@@ -1395,7 +1576,7 @@ def main(page: ft.Page):
         la ventanita salga al momento. Solo en la bienvenida, donde se va a necesitar: en
         un equipo modesto no conviene tener el navegador abierto sin motivo."""
         ayudante = estado.get("ayudante_fa")
-        if ayudante is not None and ayudante.poll() is None:
+        if CAPTURAS or (ayudante is not None and ayudante.poll() is None):
             return
         en_hilo(lambda: pedir_al_ayudante({"votos": []}, 60))
 
@@ -1684,7 +1865,7 @@ def main(page: ft.Page):
                          opacity=0.45 if f["vista"] else 1, tooltip=f["titulo"])
             for f in m["peliculas"]], spacing=6)
         return ft.Container(
-            width=ancho, bgcolor=PANEL, border=ft.Border.all(1, LINEA), border_radius=6,
+            width=ancho, bgcolor=PANEL, border=ft.Border.all(1, LINEA), border_radius=16,
             padding=12, ink=True, on_click=abrir,
             content=ft.Column([
                 ft.Text(m["nombre"], size=15, color=AZUL, weight=ft.FontWeight.BOLD,
@@ -1800,7 +1981,7 @@ def main(page: ft.Page):
             numero = ft.Container(
                 width=34, height=34, border_radius=17, alignment=ft.Alignment(0, 0),
                 bgcolor=VERDE if f["vista"] else AZUL,
-                content=ft.Text(str(f["numero"]), color="#ffffff", size=15,
+                content=ft.Text(str(f["numero"]), color=texto_sobre(VERDE if f["vista"] else AZUL), size=15,
                                 weight=ft.FontWeight.BOLD))
             columna = [enlace(f["titulo"], lambda e, p=f["id"]: ir(abrir_ficha, p),
                               tamano=17, negrita=True),
@@ -1848,7 +2029,7 @@ def main(page: ft.Page):
                             color=TEXTO),
                     ft.Text(m["porque"], color=GRIS, size=14),
                     ft.Row([ft.ProgressBar(value=m["vistas"] / n, width=260, height=8,
-                                           color=VERDE, bgcolor="#e3e8ef", border_radius=4),
+                                           color=VERDE, bgcolor=PISTA, border_radius=4),
                             ft.Text(texto_progreso(m), size=13, color=TEXTO,
                                     weight=ft.FontWeight.BOLD)],
                            spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER),
@@ -1880,7 +2061,7 @@ def main(page: ft.Page):
         textos = [ft.Text(f["titulo"], size=12, color=AZUL, weight=ft.FontWeight.BOLD,
                           max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
                   ft.Text(" · ".join(d for d in datos if d), size=11,
-                          color=CAJA_TUYA if f.get("para_ti") and not f.get("vista") else GRIS,
+                          color=AZUL if f.get("para_ti") and not f.get("vista") else GRIS,
                           weight=ft.FontWeight.BOLD if f.get("para_ti") else None)]
         if f.get("porque"):
             textos.append(ft.Text(f["porque"], size=10, color=GRIS, max_lines=2,
@@ -1922,7 +2103,7 @@ def main(page: ft.Page):
                     ft.Text(f["titulo"], size=12, color=AZUL, weight=ft.FontWeight.BOLD,
                             max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
                     ft.Text(" · ".join(datos) + (" · te puede gustar" if destacada else ""),
-                            size=11, color=CAJA_TUYA if destacada else GRIS),
+                            size=11, color=AZUL if destacada else GRIS),
                     ft.Text(f["porque"], size=10, color=GRIS, max_lines=3,
                             overflow=ft.TextOverflow.ELLIPSIS),
                 ], spacing=3)))
@@ -2080,7 +2261,7 @@ def main(page: ft.Page):
                         ft.Text(" · ".join(str(x) for x in (centro["anio"],
                                                             centro.get("directores")) if x),
                                 size=12, color=GRIS)], spacing=4))],
-                ancho=170, fondo="#e8f0fb"))
+                ancho=170, fondo=TONO_SUAVE))
             for nivel, g in enumerate(a["despues"], 1):
                 g = sorted(g, key=lambda f: f["anio"])
                 columnas.append(columna_tiempo(
@@ -2247,9 +2428,9 @@ def main(page: ft.Page):
         datos_copia = ft.Text("", size=13, color=GRIS)
         ocupado = {"si": False}
 
-        def boton(texto, icono, al_pulsar, color=AZUL):
+        def boton(texto, icono, al_pulsar, color=CAJA_TUYA):
             return ft.Button(texto, icon=icono, on_click=lambda e: al_pulsar(),
-                             style=ft.ButtonStyle(bgcolor=color, color="#ffffff"))
+                             style=ft.ButtonStyle(bgcolor=color, color=texto_sobre(color)))
 
         def progreso(texto, fraccion=None):
             aviso.value = texto
@@ -2381,10 +2562,10 @@ def main(page: ft.Page):
                 controles.append(ft.Text(
                     "Falta preparar el acceso a Google: añade GOOGLE_CLIENT_ID y "
                     "GOOGLE_CLIENT_SECRET al archivo .env y vuelve a abrir la ventana.",
-                    size=14, color=CAJA_TUYA, weight=ft.FontWeight.BOLD))
+                    size=14, color=AZUL, weight=ft.FontWeight.BOLD))
             elif not nube.conectada():
                 controles += [
-                    ft.Text("Al conectar, Google te preguntará si permites a Cine Joyas "
+                    ft.Text("Al conectar, Google te preguntará si permites a Kinora "
                             "guardar sus propios datos en tu Drive. No podrá ver ni tocar "
                             "el resto de tus archivos.", size=13, color=GRIS),
                     ft.Row([boton("Conectar con Google Drive", ft.Icons.LOGIN, conectar)])]
@@ -2467,7 +2648,7 @@ def main(page: ft.Page):
     TODAS, TODOS = "todas", "todos"
     filtro_decada = ft.Dropdown(
         label="Década", width=245, dense=True, value=TODAS, text_size=13,
-        bgcolor=PANEL, border_color=LINEA,
+        bgcolor=PANEL, border_color=LINEA, border_radius=12,
         options=[ft.DropdownOption(key=TODAS, text="Todas")],
         on_select=lambda e: al_elegir_decada(e.control.value))
 
@@ -2483,7 +2664,7 @@ def main(page: ft.Page):
         on_change=lambda e: al_filtrar("joyas", bool(e.control.value)))
     filtro_pais = ft.Dropdown(
         label="País", width=230, dense=True, value=TODOS, text_size=13,
-        bgcolor=PANEL, border_color=LINEA, editable=True, enable_filter=True,
+        bgcolor=PANEL, border_color=LINEA, border_radius=12, editable=True, enable_filter=True,
         menu_height=420, options=[ft.DropdownOption(key=TODOS, text="Todos")],
         on_select=lambda e: al_filtrar(
             "pais", None if e.control.value == TODOS else e.control.value))
@@ -2531,7 +2712,7 @@ def main(page: ft.Page):
         if estado_filtros["gratis"]:
             partes.append("gratis")
         return " · solo " + " y ".join(partes) if partes else ""
-    botones = ft.Row(spacing=0, wrap=True)
+    botones = ft.Row(spacing=8, run_spacing=8, wrap=True)
 
     def refrescar_lista():
         # Solo se redibuja la lista, no la caja de texto, para no interferir al escribir
@@ -2732,7 +2913,7 @@ def main(page: ft.Page):
                         poster(r.get("poster"), 46, 69),
                         ft.Column([
                             ft.Text(r["titulo"], size=15, weight=ft.FontWeight.BOLD, color=AZUL),
-                            ft.Text(accion, color=CAJA_TUYA, size=13, weight=ft.FontWeight.BOLD),
+                            ft.Text(accion, color=AZUL, size=13, weight=ft.FontWeight.BOLD),
                         ], spacing=2, expand=True),
                         caja_nota(nota_corta(r["tu_nota"]), "tu nota", CAJA_TUYA),
                         boton_enviar_ahora(),
@@ -2801,7 +2982,7 @@ def main(page: ft.Page):
                     for p, n in diario.con_votos(periodo[0])]
         saltar = ft.Dropdown(
             label="Ir a", width=230, dense=True, options=opciones, text_size=13,
-            menu_height=420,
+            menu_height=420, bgcolor=PANEL, border_color=LINEA, border_radius=12,
             on_select=lambda e: ir_a(tuple(e.control.value.split("|", 1)))
             if e.control.value else None)
         nombre = res["nombre"]
@@ -3056,7 +3237,7 @@ def main(page: ft.Page):
         def pintar():
             actual = sin_fa.nota_de(tmdb_id)
             fila.controls = [ft.Container(
-                ft.Text(str(n), size=12, color="#ffffff" if actual == n else CAJA_TUYA,
+                ft.Text(str(n), size=12, color=SOBRE_ACENTO if actual == n else CAJA_TUYA,
                         weight=ft.FontWeight.BOLD),
                 width=tamano, height=tamano, alignment=ft.Alignment.CENTER, border_radius=4,
                 bgcolor=CAJA_TUYA if actual == n else PANEL,
@@ -3329,7 +3510,7 @@ def main(page: ft.Page):
         partes = []
         if con_alias:
             campo = ft.TextField(label="Tu alias", value=d["alias"], dense=True, width=260,
-                                 text_size=14, bgcolor=PANEL, border_color=LINEA,
+                                 text_size=14, bgcolor=PANEL, border_color=LINEA, border_radius=12,
                                  hint_text="p. ej. Rockosturm")
 
             def guardar_alias(e=None):
@@ -3352,10 +3533,10 @@ def main(page: ft.Page):
             ft.Row([
                 ft.Container(ft.Column([
                     ft.Text(str(d["nivel"]), size=34, weight=ft.FontWeight.BOLD,
-                            color="#ffffff"),
-                    ft.Text(f"de {d['maximo']}", size=11, color="#d6e2f2")],
+                            color=SOBRE_ACENTO),
+                    ft.Text(f"de {d['maximo']}", size=11, color="#5A3B00")],
                     spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-                    bgcolor=AZUL, border_radius=10, width=96, height=86,
+                    bgcolor=CAJA_TUYA, border_radius=18, width=96, height=86,
                     alignment=ft.Alignment.CENTER),
                 ft.Column([
                     ft.Text(d["titulo"], size=19, weight=ft.FontWeight.BOLD, color=TEXTO),
@@ -3384,10 +3565,10 @@ def main(page: ft.Page):
                 border_radius=12, border=ft.Border.all(1, NARANJA)) for l in d["logros"]],
                 wrap=True, spacing=8, run_spacing=6))
         partes.append(ft.Text(
-            f"{d['votos']:,} votos ({d['puntos']['cantidad']} puntos) y variedad "
+            f"{miles(d['votos'])} votos ({d['puntos']['cantidad']} puntos) y variedad "
             f"({d['puntos']['variedad']} puntos). Con tus votos superas al "
             f"{d['percentil_almas']} % de tus almas gemelas, que ya son de los que más "
-            "votan en FilmAffinity.".replace(",", "."), size=11, color=GRIS))
+            "votan en FilmAffinity.", size=11, color=GRIS))
         caja.controls = partes
         return panel(caja, "Tu nivel de cinéfilo")
 
@@ -3414,7 +3595,7 @@ def main(page: ft.Page):
                     tooltip=f"La votó el {fecha_larga(v['fecha'])}" if v.get("fecha") else None,
                     content=ft.Row([
                         ft.Text(v["nombre"], size=13, color=TEXTO),
-                        ft.Container(ft.Text(str(v["nota"]), size=13, color="#ffffff",
+                        ft.Container(ft.Text(str(v["nota"]), size=13, color=SOBRE_OSCURO,
                                              weight=ft.FontWeight.BOLD),
                                      bgcolor=CAJA_MEDIA, border_radius=6,
                                      padding=ft.Padding(8, 2, 8, 2))],
@@ -3660,7 +3841,7 @@ def main(page: ft.Page):
                 ft.Text(f"¿Borrar «{l['nombre']}»? Las películas no se tocan, solo la lista.",
                         size=14, color=TEXTO),
                 ft.Button("Sí, borrarla", on_click=lambda e: borrar(),
-                          style=ft.ButtonStyle(bgcolor=CAJA_TUYA, color="#ffffff")),
+                          style=ft.ButtonStyle(bgcolor=CAJA_TUYA, color=SOBRE_ACENTO)),
                 enlace("Cancelar", lambda e: pintar_cabecera())], spacing=14, wrap=True)]
             cabecera.update()
 
@@ -3878,7 +4059,7 @@ def main(page: ft.Page):
             pintar()
 
         pintar()
-        pintar_vista([boton_volver(), panel(ft.Column([
+        pintar_vista([ft.Row([boton_volver()]), panel(ft.Column([
             parrafo("Estas no saldrán en Volver a ver. Pulsa «Devolver» para que vuelvan "
                     "a proponerse.", GRIS, 13), filas], spacing=10),
             "Retiradas de Volver a ver")])
@@ -4163,13 +4344,14 @@ def main(page: ft.Page):
                 n = estado["rec"].cuantas_interesan()
                 texto = f"{nombre} ({n})" if n else nombre
             botones.controls.append(ft.Container(
-                padding=ft.Padding(14, 10, 14, 10),
-                bgcolor=PANEL if activo else None,
+                padding=ft.Padding(16, 9, 16, 9), border_radius=20,
+                bgcolor=TEXTO if activo else PANEL_ALTO,
                 on_click=lambda e, n=nombre: mostrar(n), ink=True,
+                animate=ft.Animation(200, ft.AnimationCurve.EASE_OUT),
                 content=ft.Text(texto, size=14,
-                                color=TEXTO if activo else (CAJA_TUYA if nombre == "Por votar en FA"
-                                                            else AZUL),
-                                weight=ft.FontWeight.BOLD if activo else None)))
+                                color=FONDO if activo else (CAJA_TUYA if nombre == "Por votar en FA"
+                                                            else TEXTO),
+                                weight=ft.FontWeight.W_500)))
 
     # ---------- sincronizar ----------
 
@@ -4177,13 +4359,13 @@ def main(page: ft.Page):
     # («Sincronizando tus 2.050 votos»), barra con el porcentaje y el detalle
     # («650 de 2.050 · quedan unos 12 min»). Lo calcula progreso.Progreso.
     sync_rueda = ft.ProgressRing(width=22, height=22, stroke_width=3, color=NARANJA,
-                                 bgcolor="#2f5d93", visible=False)
-    sync_titulo = ft.Text("", color="#ffffff", size=13, weight=ft.FontWeight.BOLD,
+                                 bgcolor=PISTA, visible=False)
+    sync_titulo = ft.Text("", color=TEXTO, size=13, weight=ft.FontWeight.BOLD,
                           max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)
-    sync_pct = ft.Text("", color=NARANJA, size=13, weight=ft.FontWeight.BOLD)
-    sync_texto = ft.Text("", color="#cfd8e3", size=12, max_lines=1,
+    sync_pct = ft.Text("", color=AZUL, size=13, weight=ft.FontWeight.BOLD)
+    sync_texto = ft.Text("", color=GRIS, size=12, max_lines=1,
                          overflow=ft.TextOverflow.ELLIPSIS, width=340)
-    sync_barra = ft.ProgressBar(width=340, height=7, color=NARANJA, bgcolor="#2f5d93",
+    sync_barra = ft.ProgressBar(width=340, height=7, color=NARANJA, bgcolor=PISTA,
                                 border_radius=4, visible=False)
     sync_cabeza = ft.Row([ft.Container(sync_titulo, expand=True), sync_pct], width=340,
                          spacing=8, visible=False)
@@ -4201,21 +4383,23 @@ def main(page: ft.Page):
         sync_pct.value = "" if quieto else prog.porcentaje()
         sync_barra.value = prog.fraccion
         sync_rueda.value = 1 if prog.paso in ("listo", "pausa", "al_dia", "parado") else None
-        sync_rueda.color = ("#9fb0c4" if prog.paso in ("pausa", "parado") else
+        sync_rueda.color = (GRIS if prog.paso in ("pausa", "parado") else
                             VERDE if prog.paso == "al_dia" else NARANJA)
         sync_estado.tooltip = prog.completo or None   # al pasar el ratón, el texto entero
         sync_cabeza.visible = sync_rueda.visible = True
         sync_barra.visible = not quieto
 
     sync_boton = ft.Button("Sincronizar", icon=ft.Icons.SYNC,
-                           style=ft.ButtonStyle(bgcolor="#2f5d93", color="#ffffff"),
+                           style=ft.ButtonStyle(bgcolor=PANEL_ALTO, color=TEXTO, icon_color=AZUL,
+                                                shape=ft.RoundedRectangleBorder(radius=20),
+                                                side=ft.BorderSide(1, LINEA), elevation=0),
                            on_click=lambda e: sincronizar())
-    drive_boton = ft.IconButton(ft.Icons.CLOUD_OUTLINED, icon_color="#ffffff",
+    drive_boton = ft.IconButton(ft.Icons.CLOUD_OUTLINED, icon_color=TEXTO,
                                 tooltip="Copia en Google Drive",
                                 on_click=lambda e: ir(abrir_drive))
-    atras = ft.IconButton(ft.Icons.ARROW_BACK, icon_color="#ffffff", visible=False,
+    atras = ft.IconButton(ft.Icons.ARROW_BACK_ROUNDED, icon_color=TEXTO, visible=False,
                           tooltip="Atrás (Alt + flecha izquierda)", on_click=volver)
-    ajustes_boton = ft.IconButton(ft.Icons.SETTINGS_OUTLINED, icon_color="#ffffff",
+    ajustes_boton = ft.IconButton(ft.Icons.SETTINGS_OUTLINED, icon_color=TEXTO,
                                   tooltip="Ajustes", on_click=lambda e: ir(abrir_ajustes))
 
     def avisar_barra(texto, fraccion=None):
@@ -4416,7 +4600,7 @@ def main(page: ft.Page):
             sync_boton.tooltip = None
         elif prog and prog.paso == "al_dia":
             sync_boton.content, sync_boton.icon = "Revisar ahora", ft.Icons.SYNC
-            sync_boton.tooltip = ("Cine Joyas se mantiene al día solo; con esto no esperas "
+            sync_boton.tooltip = ("Kinora se mantiene al día solo; con esto no esperas "
                                   "a la próxima revisión.")
         else:
             sync_boton.content, sync_boton.icon = "Detener", ft.Icons.STOP
@@ -4558,7 +4742,7 @@ def main(page: ft.Page):
         """Al abrir: si el gestor ya está en marcha (se quedó trabajando al cerrar la
         ventana, o lo arrancó Windows), lo sigue; si no y está activado «al día solo»,
         lo lanza."""
-        if estado.get("proceso"):
+        if estado.get("proceso") or CAPTURAS:
             return
         if segundo_plano.en_marcha():
             segundo_plano.orden("con_ventana")      # con la ventana abierta sobra el icono
@@ -4619,7 +4803,7 @@ def main(page: ft.Page):
                 [ft.Row([ft.Text("•", size=14, color=GRIS),
                          ft.Text(c, size=14, color=TEXTO, expand=True)],
                         spacing=8, vertical_alignment=ft.CrossAxisAlignment.START)
-                 for c in cosas], spacing=8), f"Cine Joyas {version}"))
+                 for c in cosas], spacing=8), f"Kinora {version}"))
         if al_empezar:
             def empezar():
                 novedades.marcar_vistas()
@@ -4671,6 +4855,8 @@ def main(page: ft.Page):
         en_hilo(preparar_familias, estado["rec"])       # el árbol y la estética, al momento
         pestanas.visible = buscador.visible = sync_boton.visible = True
         mostrar("Recomendadas", completo=True)
+        if CAPTURAS:
+            return
         drive_en_segundo_plano(con_copia=False)   # trae los votos hechos en el móvil
         jellyfin_en_segundo_plano()               # por si has añadido películas
         enviar_votos_a_fa(espera=0)               # los que quedaran sin pasar a FilmAffinity
@@ -4696,7 +4882,7 @@ def main(page: ft.Page):
 
     def ofrecer_version(info):
         version_barra.visible = False
-        version_texto.value = (f"Hay una versión nueva de Cine Joyas: la {info['version']} "
+        version_texto.value = (f"Hay una versión nueva de Kinora: la {info['version']} "
                                f"(tienes la {config.VERSION}).")
         acciones = []
         if info.get("notas"):
@@ -4758,7 +4944,7 @@ def main(page: ft.Page):
                                              enlace("Ahora no", lambda e: ocultar_version())]
                 page.update()
                 return
-            avisar(f"Instalando la versión {info['version']}: Cine Joyas se cerrará y "
+            avisar(f"Instalando la versión {info['version']}: Kinora se cerrará y "
                    "volverá a abrirse en unos segundos.", None)
             time.sleep(2)
             salir(False)
@@ -4773,16 +4959,20 @@ def main(page: ft.Page):
         return ft.Text(texto, size=tamano, color=color,
                        weight=ft.FontWeight.BOLD if negrita else None)
 
-    def boton_azul(texto, icono, al_pulsar, color=AZUL, url=None, desactivado=False):
+    def boton_azul(texto, icono, al_pulsar, color=CAJA_TUYA, url=None, desactivado=False):
         return ft.Button(texto, icon=icono, url=url, disabled=desactivado,
                          on_click=(lambda e: al_pulsar()) if al_pulsar else None,
                          style=ft.ButtonStyle(
-                             bgcolor={ft.ControlState.DISABLED: "#c9ced6",
+                             bgcolor={ft.ControlState.DISABLED: DESACTIVADO,
                                       ft.ControlState.DEFAULT: color},
-                             color={ft.ControlState.DISABLED: "#f4f5f7",
-                                    ft.ControlState.DEFAULT: "#ffffff"},
-                             icon_color={ft.ControlState.DISABLED: "#f4f5f7",
-                                         ft.ControlState.DEFAULT: "#ffffff"}))
+                             color={ft.ControlState.DISABLED: DESACTIVADO_TEXTO,
+                                    ft.ControlState.DEFAULT: texto_sobre(color)},
+                             icon_color={ft.ControlState.DISABLED: DESACTIVADO_TEXTO,
+                                         ft.ControlState.DEFAULT: texto_sobre(color)},
+                             shape=ft.RoundedRectangleBorder(radius=24), elevation=0,
+                             padding=ft.Padding(20, 14, 22, 14),
+                             text_style=ft.TextStyle(size=14, font_family="Outfit SemiBold"),
+                             animation_duration=200))
 
     async def elegir_pagina_almas():
         """El usuario elige la página de almas gemelas que guardó con Ctrl+S."""
@@ -4838,7 +5028,7 @@ def main(page: ft.Page):
         aviso_almas = parrafo("", GRIS, 13)
         campo_usuario = ft.TextField(
             label="O tu número de usuario (o el enlace de tus votaciones)",
-            dense=True, width=560, text_size=13, bgcolor=PANEL, border_color=LINEA,
+            dense=True, width=560, text_size=13, bgcolor=PANEL, border_color=LINEA, border_radius=12,
             on_change=lambda e: usuario_escrito(e.control.value))
         campo_tmdb = ft.TextField(
             label="Clave de TMDb (API Read Access Token)", dense=True, width=520,
@@ -4926,7 +5116,7 @@ def main(page: ft.Page):
             paso2.visible = True
             paso2.controls = [
                 parrafo("3. ¿Tienes una copia en Google Drive?", negrita=True),
-                parrafo("Si ya usabas Cine Joyas (en este u otro equipo), recupera tu copia: "
+                parrafo("Si ya usabas Kinora (en este u otro equipo), recupera tu copia: "
                         "en un minuto tendrás aquí tus recomendaciones, sin volver a descargar "
                         "todos tus votos de FilmAffinity.", GRIS, 13),
                 ft.Row([boton_azul("Sí, recuperar mi copia", ft.Icons.RESTORE,
@@ -5064,8 +5254,10 @@ def main(page: ft.Page):
         ]
 
         pintar_vista([
-            ft.Text("Bienvenido a Cine Joyas", size=28, weight=ft.FontWeight.BOLD, color=TEXTO),
-            parrafo("Cine Joyas te recomienda películas a partir de tus votos de FilmAffinity y "
+            ft.Container(logotipo(52), padding=ft.Padding(0, 24, 0, 8),
+                         alignment=ft.Alignment(-1, 0)),
+            ft.Text("Bienvenido a Kinora", size=28, weight=ft.FontWeight.BOLD, color=TEXTO),
+            parrafo("Kinora te recomienda películas a partir de tus votos de FilmAffinity y "
                     "de los de tus almas gemelas: joyas poco conocidas, clásicos, corrientes "
                     "de culto y películas que merece la pena volver a ver. Todo se guarda en "
                     "este equipo. FilmAffinity se consulta despacio, como lo haría una persona, "
@@ -5073,7 +5265,7 @@ def main(page: ft.Page):
             panel(ft.Column([
                 parrafo("1. Entra con tu cuenta de FilmAffinity", negrita=True),
                 parrafo("Se abrirá una ventanita con FilmAffinity. Inicia sesión como siempre: "
-                        "Cine Joyas no ve tu contraseña. Al entrar, leo quién eres y quiénes "
+                        "Kinora no ve tu contraseña. Al entrar, leo quién eres y quiénes "
                         "son tus almas gemelas, y esa misma sesión sirve después para pasar "
                         "tus votos a FilmAffinity.", GRIS, 13),
                 ft.Row([boton_conectar], spacing=12),
@@ -5095,7 +5287,7 @@ def main(page: ft.Page):
                 otras,
             ], spacing=10), "Empezar"),
             panel(ft.Column([
-                parrafo("¿No tienes FilmAffinity, o prefieres no usarlo? Cine Joyas también "
+                parrafo("¿No tienes FilmAffinity, o prefieres no usarlo? Kinora también "
                         "funciona sin cuenta: me dices qué te gusta, votas algunas películas "
                         "conocidas y te recomiendo a partir de ahí.", GRIS, 13),
                 ft.Row([boton_azul("Empezar sin FilmAffinity", ft.Icons.MOVIE_FILTER,
@@ -5136,12 +5328,12 @@ def main(page: ft.Page):
                          color=CAJA_TUYA, desactivado=True)
         # Círculo grande con el porcentaje del paso actual
         anillo = ft.ProgressRing(width=132, height=132, stroke_width=11, color=NARANJA,
-                                 bgcolor="#e3e8ef", value=None)
+                                 bgcolor=PISTA, value=None)
         pct = ft.Text("", size=28, weight=ft.FontWeight.BOLD, color=TEXTO)
         titulo = ft.Text("Conectando con FilmAffinity...", size=22,
                          weight=ft.FontWeight.BOLD, color=TEXTO)
         detalle = ft.Text("", size=15, color=GRIS)
-        barra = ft.ProgressBar(height=10, color=NARANJA, bgcolor="#e3e8ef", border_radius=5,
+        barra = ft.ProgressBar(height=10, color=NARANJA, bgcolor=PISTA, border_radius=5,
                                value=None)
         pasos = ft.Column(spacing=10)
 
@@ -5151,7 +5343,7 @@ def main(page: ft.Page):
             elif situacion == "ahora":
                 icono = ft.ProgressRing(width=22, height=22, stroke_width=3, color=NARANJA)
             else:
-                icono = ft.Icon(ft.Icons.RADIO_BUTTON_UNCHECKED, color="#b5bdc8", size=26)
+                icono = ft.Icon(ft.Icons.RADIO_BUTTON_UNCHECKED, color=GRIS, size=26)
             return ft.Row([
                 ft.Container(icono, width=26, height=26, alignment=ft.Alignment(0, 0)),
                 ft.Text(f"{numero}. {texto}", size=15,
@@ -5239,7 +5431,7 @@ def main(page: ft.Page):
                 pasos,
             ], spacing=6))
         pintar_vista([
-            ft.Text(f"Preparando Cine Joyas para {nombre}", size=26,
+            ft.Text(f"Preparando Kinora para {nombre}", size=26,
                     weight=ft.FontWeight.BOLD, color=TEXTO),
             parrafo("Primero bajo tus votos y lo que más adoran tus almas gemelas; en cuanto "
                     "lo tenga, paso yo solo a tus recomendaciones. El resto sigue en segundo "
@@ -5284,7 +5476,7 @@ def main(page: ft.Page):
                 si = rasgo in elegidas
                 caja.bgcolor = AZUL if si else PANEL
                 caja.border = ft.Border.all(1, AZUL if si else LINEA)
-                caja.content.color = "#ffffff" if si else TEXTO
+                caja.content.color = texto_sobre(AZUL) if si else TEXTO
 
             def pulsar(e):
                 elegidas.symmetric_difference_update({rasgo})
@@ -5359,7 +5551,7 @@ def main(page: ft.Page):
             page.update()
         pintar()
         return ft.Column([
-            parrafo(f"Cine Joyas trae de serie {universos.cuantas_de_serie()} "
+            parrafo(f"Kinora trae de serie {universos.cuantas_de_serie()} "
                     "corrientes (giallo, poliziesco, folk horror, "
                     "nouvelle vague...) y las actualiza una vez al mes. Puedes añadir cualquier "
                     "otro tema o grupo de FilmAffinity; también desde su página, con «Traer "
@@ -5387,7 +5579,7 @@ def main(page: ft.Page):
         def campo(etiqueta, clave, secreto=False, ancho=420):
             return ft.TextField(label=etiqueta, value=env.get(clave, ""), dense=True,
                                 width=ancho, text_size=13, password=secreto,
-                                can_reveal_password=secreto, bgcolor=PANEL, border_color=LINEA,
+                                can_reveal_password=secreto, bgcolor=PANEL, border_color=LINEA, border_radius=12,
                                 data=clave)
 
         tmdb = campo("TMDb: API Read Access Token" + (" (opcional)" if
@@ -5504,7 +5696,7 @@ def main(page: ft.Page):
                 aviso_auto.value = f"No he podido cambiarlo ({error})."
             page.update()
 
-        auto = ft.Switch(label="Mantener Cine Joyas al día automáticamente",
+        auto = ft.Switch(label="Mantener Kinora al día automáticamente",
                          value=segundo_plano.automatico(), on_change=cambiar_auto,
                          active_color=AZUL, label_text_style=ft.TextStyle(size=14, color=TEXTO))
         inicio = ft.Switch(label="Empezar al encender el equipo, sin abrir la ventana",
@@ -5512,15 +5704,44 @@ def main(page: ft.Page):
                            disabled=(not segundo_plano.automatico()
                                      or segundo_plano.carpeta_inicio() is None),
                            active_color=AZUL, label_text_style=ft.TextStyle(size=14, color=TEXTO))
+        aviso_tema = ft.Row(spacing=14, visible=False,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+        def reiniciar():
+            orden = ([sys.executable] if config.CONGELADA else
+                     [sys.executable, str(CARPETA / "cine_joyas.py")])
+            subprocess.Popen(orden, cwd=CARPETA, close_fds=True)
+            salir(segundo_plano.en_marcha())
+
+        def elegir_tema(valor):
+            config.guardar("tema", valor)
+            nuevo = tema_del_sistema() if valor == "sistema" else valor
+            aviso_tema.visible = nuevo != TEMA
+            aviso_tema.controls = [
+                parrafo("Se verá así la próxima vez que abras Kinora.", GRIS, 13),
+                boton_azul("Reiniciar ahora", ft.Icons.RESTART_ALT, reiniciar)]
+            aviso_tema.update()
+
         pintar_vista([
             ft.Row([boton_volver()]),
             ft.Text("Ajustes", size=26, weight=ft.FontWeight.BOLD, color=TEXTO),
             panel(ft.Column([
-                ft.Row([parrafo(f"Cine Joyas {config.VERSION}"),
+                ft.Dropdown(
+                    label="Tema", width=320, dense=True, text_size=13,
+                    bgcolor=PANEL, border_color=LINEA, border_radius=12,
+                    value=config.leer("tema", "oscuro"),
+                    options=[ft.DropdownOption(key="oscuro", text="Oscuro"),
+                             ft.DropdownOption(key="claro", text="Claro"),
+                             ft.DropdownOption(key="sistema", text="El mismo que Windows")],
+                    on_select=lambda e: elegir_tema(e.control.value)),
+                aviso_tema,
+            ], spacing=8), "Aspecto"),
+            panel(ft.Column([
+                ft.Row([parrafo(f"Kinora {config.VERSION}"),
                         enlace("Novedades", lambda e: ir(abrir_novedades)),
                         enlace("Buscar actualizaciones", buscar_version)], spacing=16),
                 aviso_version_ajustes,
-                parrafo("Al abrirse, Cine Joyas mira una vez al día si hay una versión nueva "
+                parrafo("Al abrirse, Kinora mira una vez al día si hay una versión nueva "
                         "y te avisa arriba. Tus datos no se tocan al actualizar.", GRIS, 13),
             ], spacing=8), "Versión"),
             panel(ft.Column([
@@ -5528,9 +5749,9 @@ def main(page: ft.Page):
                 logo_tmdb(14),
                 parrafo(ATRIBUCION_TMDB, GRIS, 12),
                 parrafo(ATRIBUCION_JUSTWATCH, GRIS, 12),
-            ], spacing=8), "Acerca de Cine Joyas"),
+            ], spacing=8), "Acerca de Kinora"),
             panel(ft.Column([
-                parrafo("Estás usando Cine Joyas sin FilmAffinity: tus votos y "
+                parrafo("Estás usando Kinora sin FilmAffinity: tus votos y "
                         "recomendaciones salen de TMDb y de lo que votas aquí. Si quieres "
                         "usar tu cuenta de FilmAffinity, pásate cuando quieras; tus votos de "
                         "aquí se quedan guardados.", GRIS, 13),
@@ -5547,7 +5768,7 @@ def main(page: ft.Page):
                 inicio,
                 ft.Dropdown(
                     label="Al cerrar la ventana", width=320, dense=True, text_size=13,
-                    bgcolor=PANEL, border_color=LINEA, value=config.leer("al_cerrar", "preguntar"),
+                    bgcolor=PANEL, border_color=LINEA, border_radius=12, value=config.leer("al_cerrar", "preguntar"),
                     options=[ft.DropdownOption(key="preguntar", text="Preguntar"),
                              ft.DropdownOption(key="seguir", text="Seguir en segundo plano"),
                              ft.DropdownOption(key="cerrar", text="Cerrar del todo")],
@@ -5586,7 +5807,7 @@ def main(page: ft.Page):
             tarjeta_nivel(estado["rec"], con_alias=True) if estado.get("rec") else ft.Container(),
             panel(panel_corrientes(), "Corrientes"),
             panel(ft.Column(([
-                parrafo("Cine Joyas ya trae su propia clave de TMDb. Pon aquí otra solo si "
+                parrafo("Kinora ya trae su propia clave de TMDb. Pon aquí otra solo si "
                         "quieres usar la tuya.", GRIS, 13)] if config.clave_tmdb_incluida()
                 else []) + [
                 ft.Row([tmdb, enlace("Conseguir una clave gratis", url=config.URL_CLAVE_TMDB)],
@@ -5613,8 +5834,9 @@ def main(page: ft.Page):
 
     buscador = ft.TextField(
         hint_text="Buscar título, director o actor...", prefix_icon=ft.Icons.SEARCH,
-        width=360, dense=True, text_size=14, border_radius=4, bgcolor=PANEL,
-        border_color=PANEL, focused_border_color="#8fb3e0", cursor_color=AZUL, color=TEXTO,
+        width=340, dense=True, text_size=14, border_radius=22, bgcolor=PANEL_ALTO,
+        border_color="#00000000", focused_border_color=FOCO, cursor_color=AZUL, color=TEXTO,
+        content_padding=ft.Padding(14, 10, 14, 10),
         on_change=lambda e: al_escribir(e.control.value),
         on_submit=lambda e: buscar(e.control.value),
         on_focus=lambda e: estado.update(escribiendo=True),
@@ -5709,7 +5931,7 @@ def main(page: ft.Page):
             title=ft.Text("¿Seguir actualizando en segundo plano?", size=18,
                           weight=ft.FontWeight.BOLD),
             content=ft.Column([
-                ft.Text("Cine Joyas puede seguir recopilando información con la ventana "
+                ft.Text("Kinora puede seguir recopilando información con la ventana "
                         "cerrada. Verás su icono junto a la fecha y la hora; desde él puedes "
                         "volver a abrirla o detenerlo del todo.", size=14, color=TEXTO),
                 recordar], tight=True, spacing=14, width=420),
@@ -5722,22 +5944,24 @@ def main(page: ft.Page):
     page.on_close = lambda e: estado.update(cerrada=True)
     page.window.on_event = al_cerrar_ventana
 
+    def logotipo(alto=30):
+        nombre = "logotipo-oscuro.png" if TEMA == "oscuro" else "logotipo-claro.png"
+        return ft.Image(src=f"marca/{nombre}", height=alto, fit=ft.BoxFit.CONTAIN,
+                        semantics_label="Kinora")
+
     barra = ft.Container(
-        bgcolor=BARRA, padding=ft.Padding(20, 12, 20, 12),
+        bgcolor=BARRA, padding=ft.Padding(20, 14, 20, 10),
         content=ft.Row([
-            ft.Row([atras, ft.Text("Cine Joyas", size=24, weight=ft.FontWeight.BOLD,
-                                   color="#ffffff"),
-                    ft.Container(ft.Text(config.VERSION, size=11, color="#9fb3cc"),
-                                 padding=ft.Padding(4, 8, 0, 0),
-                                 tooltip=f"Cine Joyas {config.VERSION}")],
-                   spacing=4, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Row([atras, ft.Container(logotipo(28), tooltip=f"Kinora {config.VERSION}"),
+                    ft.Container(ft.Text(config.VERSION, size=11, color=GRIS),
+                                 padding=ft.Padding(2, 10, 0, 0))],
+                   spacing=6, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             ft.Row([sync_boton, drive_boton, ajustes_boton, sync_estado], spacing=6,
                    expand=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             buscador,
         ], spacing=24, alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             vertical_alignment=ft.CrossAxisAlignment.CENTER))
-    pestanas = ft.Container(bgcolor=PESTANAS, padding=ft.Padding(12, 0, 12, 0),
-                            content=botones)
+    pestanas = ft.Container(padding=ft.Padding(20, 4, 20, 8), content=botones)
     cabecera = ft.Column([
         barra, pestanas, afinando, aviso_version, barra_filtros,
         ft.Container(content=subtitulo, padding=ft.Padding(20, 8, 20, 0)),
@@ -5745,22 +5969,297 @@ def main(page: ft.Page):
 
     cargando = ft.Container(
         expand=True, alignment=ft.Alignment(0, 0),
-        content=ft.Column([ft.ProgressRing(color=AZUL),
+        content=ft.Column([logotipo(44), ft.Container(height=18),
+                           ft.ProgressRing(color=CAJA_TUYA, width=28, height=28,
+                                           stroke_width=3),
                            ft.Text("Preparando tus recomendaciones...", color=GRIS)],
                           horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                          alignment=ft.MainAxisAlignment.CENTER))
+                          alignment=ft.MainAxisAlignment.CENTER, spacing=10))
+
+    # ---------- aurora de fondo ----------
+    # Una imagen de aurora (con los colores de la marca) detrás de todo: se ve sobre todo
+    # arriba, porque las imágenes ya funden a negro (o a crema) hacia abajo. Es estática:
+    # solo cambia, con un fundido, al pasar de una sección a otra; así no gasta nada en
+    # equipos modestos.
+    auroras = AURORAS[TEMA]
+    def imagen_aurora(clave):
+        return ft.DecorationImage(src=auroras[clave], fit=ft.BoxFit.COVER,
+                                  alignment=ft.Alignment(0, -1),
+                                  filter_quality=ft.FilterQuality.MEDIUM)
+    aurora = ft.Container(image=imagen_aurora(0), opacity=0.9, expand=True,
+                          animate_opacity=ft.Animation(450, ft.AnimationCurve.EASE_IN_OUT))
+    aurora_actual = {"clave": None}
+
+    def pintar_aurora():
+        """Elige la aurora según dónde estés: intensa en la bienvenida, la carga,
+        Recomendadas, Sugerencias y Ajustes; muy tenue en el resto (fichas, listas...)."""
+        actual = estado.get("actual")
+        funcion = actual[0] if actual else None
+        intensa = 0.9 if TEMA == "oscuro" else 1.0
+        if funcion is not None and getattr(funcion, "__name__", "") in (
+                "abrir_ajustes", "abrir_drive", "abrir_novedades"):
+            clave, opacidad = 2, intensa
+        elif funcion is not None:
+            clave, opacidad = aurora_actual["clave"] or 0, 0.35
+        elif estado["modo"] != "normal":
+            clave, opacidad = 0, intensa
+        elif estado["seccion"] == "Recomendadas":
+            clave, opacidad = 0, intensa
+        elif estado["seccion"] == "Sugerencias":
+            clave, opacidad = 1, intensa
+        else:
+            clave = sum(map(ord, estado["seccion"])) % len(auroras)
+            opacidad = 0.45
+        clave %= len(auroras)
+        cambia = clave != aurora_actual["clave"]
+        if not cambia and aurora.opacity == opacidad:
+            return
+        aurora_actual["clave"] = clave
+        if cambia:
+            aurora.image = imagen_aurora(clave)
+        aurora.opacity = opacidad
+        try:
+            aurora.update()
+        except Exception:
+            pass
+
     pintar_botones()
+    contenido = ft.Column([cabecera, cargando], expand=True, spacing=0)
+    fondo = ft.Container(bgcolor=FONDO, expand=True)
     # Todo lo que hay en la ventana se puede seleccionar con el ratón y copiar (Ctrl+C)
-    page.add(ft.SelectionArea(content=ft.Column([cabecera, cargando], expand=True, spacing=0),
-                              expand=True))
+    raiz = ft.SelectionArea(
+        content=ft.Stack([fondo, aurora, contenido], expand=True, fit=ft.StackFit.EXPAND),
+        expand=True)
+    if CAPTURAS:
+        raiz = ft.Screenshot(content=raiz, expand=True)
+    page.add(raiz)
 
     def cargar():
-        page.controls[0].content.controls[1] = lista
+        if CAPTURAS and os.environ.get("KINORA_CAPTURAS_TODO"):
+            recorrer_todo_para_capturas()
+            return
+        if CAPTURAS:
+            recorrer_para_capturas()
+            return
+        contenido.controls[1] = lista
         pantalla_inicial()
+
+    def recorrer_para_capturas():
+        """Modo KINORA_CAPTURAS: pasa por las pantallas principales y guarda una captura
+        de cada una en esa carpeta."""
+        carpeta = Path(CAPTURAS)
+        carpeta.mkdir(parents=True, exist_ok=True)
+
+        def foto(nombre, espera=4):
+            time.sleep(espera)
+            try:
+                datos = page.run_task(raiz.capture, pixel_ratio=1.0).result(30)
+                (carpeta / f"{nombre}-{TEMA}.png").write_bytes(datos)
+            except Exception as error:
+                print("captura", nombre, error)
+
+        try:
+            page.window.width, page.window.height = 1280, 860
+            page.update()
+            foto("1-preparando", 3)
+            contenido.controls[1] = lista
+            entrar_normal()
+            foto("2-recomendadas", 8)
+            r = estado["rec"].recomendar(opciones_vacias(), cuantas=1)
+            if r:
+                ir(abrir_ficha, r[0]["id"])
+                foto("3-ficha", 7)
+            mostrar("Sugerencias")
+            foto("4-sugerencias", 12)
+            ir(abrir_ajustes)
+            foto("5-ajustes", 4)
+            estado["modo"] = "bienvenida"
+            estado["actual"] = None
+            estado["pila"].clear()
+            modo_reducido()
+            abrir_bienvenida()
+            pintar_atras()
+            foto("0-bienvenida", 4)
+        finally:
+            # Cerrar también la ventana (flet.exe): con solo os._exit se quedaba abierta y
+            # huérfana tras cada tanda de capturas
+            async def cerrar():
+                try:
+                    page.window.prevent_close = False
+                    page.update()
+                    await page.window.destroy()
+                finally:
+                    os._exit(0)
+            threading.Timer(8, lambda: os._exit(0)).start()
+            try:
+                page.run_task(cerrar)
+            except Exception:
+                os._exit(0)
+
+    def probar_cambio_de_tema(foto):
+        """Prueba de Ajustes > Aspecto: elige «El mismo que Windows» y luego «Claro» en el
+        desplegable y pulsa «Reiniciar ahora» (sin tocar el gestor de verdad). La ventana
+        nueva hereda KINORA_CAPTURAS y hace su recorrido con el tema nuevo."""
+        def todos(control):
+            yield control
+            for hijo in (getattr(control, "controls", None) or []):
+                yield from todos(hijo)
+            hijo = getattr(control, "content", None)
+            if isinstance(hijo, ft.Control):
+                yield from todos(hijo)
+
+        def buscar_control(condicion):
+            for c in lista.controls:
+                for d in todos(c):
+                    if condicion(d):
+                        return d
+        desplazar(offset=0)
+        tema = buscar_control(lambda d: isinstance(d, ft.Dropdown) and d.label == "Tema")
+        evento = lambda v: type("E", (), {"control": type("C", (), {"value": v})()})()
+        tema.on_select(evento("sistema"))
+        boton = buscar_control(lambda d: isinstance(d, ft.Button)
+                               and d.content == "Reiniciar ahora")
+        print("sistema ->", tema_del_sistema(), "· botón Reiniciar:", boton is not None,
+              flush=True)
+        foto("tema-sistema", 2)
+        tema.on_select(evento("claro"))
+        foto("tema-claro-aviso", 2)
+        boton = buscar_control(lambda d: isinstance(d, ft.Button)
+                               and d.content == "Reiniciar ahora")
+        print("reiniciar:", boton is not None, flush=True)
+        os.environ.pop("KINORA_TEMA", None)
+        os.environ["KINORA_CAPTURAS"] = str(Path(CAPTURAS).parent / "claro")
+        segundo_plano.orden = lambda *a, **k: True
+        boton.on_click(None)
+        time.sleep(30)
+
+    def recorrer_todo_para_capturas():
+        """Con KINORA_CAPTURAS y además KINORA_CAPTURAS_TODO: recorrido de pruebas por todas
+        las secciones y pantallas (sin votar, sin gestor y sin FilmAffinity). Escribe en la
+        salida cada paso y cualquier error, y guarda una captura de cada pantalla."""
+        import traceback
+        carpeta = Path(CAPTURAS)
+        carpeta.mkdir(parents=True, exist_ok=True)
+        n = [0]
+
+        def foto(nombre, espera=4, pagina=False):
+            time.sleep(espera)
+            n[0] += 1
+            try:
+                if pagina:          # la página entera, con los diálogos encima
+                    datos = page.run_task(page.take_screenshot, pixel_ratio=1.0).result(30)
+                else:
+                    datos = page.run_task(raiz.capture, pixel_ratio=1.0).result(30)
+                (carpeta / f"{n[0]:02d}-{nombre}-{TEMA}.png").write_bytes(datos)
+                print("ok", nombre, flush=True)
+            except Exception as error:
+                print("captura", nombre, error, flush=True)
+
+        def paso(nombre, accion, espera=5):
+            try:
+                accion()
+            except Exception:
+                print("ERROR en", nombre, flush=True)
+                traceback.print_exc()
+            foto(nombre, espera)
+
+        try:
+            page.window.width, page.window.height = 1280, 860
+            page.enable_screenshots = True      # para page.take_screenshot (diálogos)
+            page.update()
+            contenido.controls[1] = lista
+            entrar_normal()
+            foto("recomendadas", 8)
+            rec = estado["rec"]
+            antes = len(lista.controls)
+            desplazar(offset=-1)
+            time.sleep(3)
+            desplazar(offset=-1)
+            foto("recomendadas-final", 4)
+            print("scroll infinito:", antes, "->", len(lista.controls), flush=True)
+            desplazar(offset=0)
+            for nombre, _ in SECCIONES:
+                if nombre in SIN_PESTANA:
+                    continue
+                paso(f"seccion-{nombre}", lambda nombre=nombre: mostrar(nombre), 9)
+            mostrar("Sugerencias")
+            time.sleep(8)
+            desplazar(offset=-1)
+            foto("sugerencias-abajo", 6)
+            paso("mapa", lambda: ir(abrir_mapa), 8)
+            paso("maratones", lambda: ir(abrir_maratones), 10)
+            maratones = universos.maratones_para_ti(rec, 2)
+            if maratones:
+                m = maratones[0]
+                paso("maraton", lambda: ir(abrir_maraton, m["id"]), 8)
+                pids = [f["id"] for f in m["peliculas"] if "id" in f]
+                if pids:
+                    paso("cronograma", lambda: ir(abrir_cronograma, f"Maratón: {m['nombre']}",
+                                                  "Prueba", pids), 6)
+            paso("retos", lambda: ir(abrir_retos), 6)
+            paso("volver-retiradas", lambda: ir(abrir_volver_retiradas), 5)
+            todas_listas = listas.todas()
+            if todas_listas:
+                paso("lista", lambda: ir(abrir_lista, todas_listas[0]["id"]), 6)
+            r = rec.recomendar(opciones_vacias(), cuantas=1)
+            if r:
+                pid = r[0]["id"]
+                paso("ficha", lambda: ir(abrir_ficha, pid), 8)
+                desplazar(offset=-1)
+                foto("ficha-abajo", 4)
+                paso("galeria", lambda: ir(abrir_galeria, pid), 8)
+                paso("arbol", lambda: ir(abrir_arbol, pid), 10)
+                persona = rec.bd.execute("SELECT persona_id FROM creditos WHERE fa_id = ? "
+                                         "LIMIT 1", (pid,)).fetchone()
+                if persona:
+                    paso("persona", lambda: ir(abrir_persona, persona[0]), 8)
+            paso("buscador", lambda: (setattr(buscador, "value", "Kurosawa"),
+                                      buscador.update(), buscar("Kurosawa")), 8)
+            mostrar("Recomendadas")
+            time.sleep(3)
+            paso("ajustes", lambda: ir(abrir_ajustes), 5)
+            desplazar(offset=-1)
+            foto("ajustes-abajo", 4)
+            if os.environ.pop("KINORA_PRUEBA_REINICIO", None):
+                probar_cambio_de_tema(foto)
+            paso("drive", lambda: ir(abrir_drive), 5)
+            paso("novedades", lambda: ir(abrir_novedades), 4)
+            paso("atras", lambda: volver(), 5)
+            # Diálogo al cerrar, sin cerrar nada ni tocar el gestor de verdad
+            segundo_plano.en_marcha = lambda: True
+            leer = config.leer
+            config.leer = lambda clave, defecto=None: (
+                "preguntar" if clave == "al_cerrar" else leer(clave, defecto))
+            evento = type("E", (), {"type": ft.WindowEventType.CLOSE})()
+            al_cerrar_ventana(evento)
+            foto("dialogo-cerrar", 3, pagina=True)
+            page.pop_dialog()
+            estado["modo"] = "bienvenida"
+            estado["actual"] = None
+            estado["pila"].clear()
+            modo_reducido()
+            paso("bienvenida", lambda: (abrir_bienvenida(), pintar_atras()), 5)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            sys.stdout.flush()
+
+            async def cerrar():
+                try:
+                    page.window.prevent_close = False
+                    page.update()
+                    await page.window.destroy()
+                finally:
+                    os._exit(0)
+            threading.Timer(8, lambda: os._exit(0)).start()
+            try:
+                page.run_task(cerrar)
+            except Exception:
+                os._exit(0)
 
     en_hilo(cargar)
 
 
 if __name__ == "__main__":
     os.chdir(CARPETA)
-    ft.run(main)
+    ft.run(main, assets_dir=str(ASSETS))

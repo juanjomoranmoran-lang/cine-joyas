@@ -41,7 +41,7 @@ def main():
 
     import flet as ft
     import ventana
-    ft.run(ventana.main)
+    ft.run(ventana.main, assets_dir=str(ventana.ASSETS))
 
 
 if __name__ == "__main__":

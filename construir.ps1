@@ -72,6 +72,9 @@ $scripts = @("gestor_descargas", "wikidata", "completar_tmdb", "completar_credit
 $scripts += @("bandeja", "pystray._win32")
 if ($token -or $googleId) { $scripts += "clave_incluida" }
 
+# flet/PyInstaller escriben avisos por stderr: con «Stop», PowerShell los tomaría por un
+# error (si la salida se redirige a un archivo) y cortaría aquí sin devolver tus datos
+$ErrorActionPreference = "Continue"
 flet pack cine_joyas.py `
     --name "Cine Joyas" `
     --onedir `
@@ -85,6 +88,7 @@ flet pack cine_joyas.py `
     --hidden-import $scripts `
     --yes
 $resultado = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
 Remove-Item -Force clave_incluida.py -ErrorAction SilentlyContinue
 if ($resultado -ne 0) {
     if (Test-Path $apartados) { Write-Host "Tus datos siguen en $apartados." -ForegroundColor Yellow }
@@ -96,6 +100,8 @@ if (-not (Test-Path "$carpeta\Cine Joyas.exe")) { throw "No encuentro $carpeta\C
 
 # Archivos que van junto al ejecutable
 Copy-Item traducciones.csv, icono.ico, tmdb_logo.png, LEEME.txt, LICENSE $carpeta
+# Fuentes, auroras y logotipos de la marca Kinora (la ventana los busca en assets\)
+Copy-Item -Recurse assets $carpeta
 
 # Por si acaso: nada personal dentro del paquete
 foreach ($privado in @(".env", "datos", "cache", "almas.txt", "estado_gestor.json",
