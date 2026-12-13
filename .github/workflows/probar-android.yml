@@ -69,10 +69,10 @@ jobs:
             sleep 45; ./quitar.sh; sleep 3
             adb exec-out screencap -p > prueba/01-inicio.png
             adb shell wm size | tee prueba/pantalla.txt
-            W=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f1); H=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f2); Y=$((H - H / 30)); for i in 1 2 3 4 5; do ./quitar.sh; X=$((W * (2 * i - 1) / 10)); adb shell input tap $X $Y; sleep 8; adb exec-out screencap -p > prueba/0$((i + 1))-pestana-$i.png; done
-            W=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f1); H=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f2); ./quitar.sh; adb shell input tap $((W / 10)) $((H - H / 30)); sleep 6; adb shell input tap $((W / 2)) $((H / 3)); sleep 10; adb exec-out screencap -p > prueba/07-toque.png
+            W=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f1); H=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f2); Y=$((H - H / 11)); for i in 1 2 3 4 5; do ./quitar.sh; X=$((W * (2 * i - 1) / 10)); adb shell input tap $X $Y; sleep 8; adb exec-out screencap -p > prueba/0$((i + 1))-pestana-$i.png; done
+            W=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f1); H=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f2); ./quitar.sh; adb shell input tap $((W / 10)) $((H - H / 11)); sleep 6; adb shell input tap $((W / 2)) $((H / 3)); sleep 10; adb exec-out screencap -p > prueba/07-toque.png
             adb shell input keyevent KEYCODE_BACK; sleep 5; adb exec-out screencap -p > prueba/08-atras.png
-            adb shell am start -a android.intent.action.VIEW -d "kinora://enlazar?c=codigo-de-prueba" com.kinora.app; sleep 10; adb exec-out screencap -p > prueba/09-enlace-qr-falso.png
+            adb shell am start -a android.intent.action.VIEW -d "kinora://enlazar?c=codigo-de-prueba" com.kinora.app; sleep 3; adb exec-out screencap -p > prueba/09-enlace-qr-falso.png
             adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 1; sleep 8; adb exec-out screencap -p > prueba/10-girada.png; adb shell settings put system user_rotation 0; sleep 4
             adb shell pidof com.kinora.app > prueba/sigue-viva.txt || echo "LA APP SE HA CERRADO" > prueba/sigue-viva.txt
             adb logcat -d > prueba/logcat-completo.txt || true
