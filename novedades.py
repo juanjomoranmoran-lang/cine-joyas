@@ -15,6 +15,17 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.7.1", [
+        "Android: toca el póster de una ficha para ver su galería de fotogramas y carteles.",
+        "Android: «Buscar también en TMDb» encuentra películas y personas que aún no están "
+        "en tu base de datos, con su ficha (Me interesa, listas, dónde verla, reparto, "
+        "recomendadas). Las páginas de cada persona enseñan también el resto de su "
+        "filmografía.",
+        "Android: en la ficha, su estética (la paleta de sus fotogramas) y «De estética "
+        "parecida».",
+        "Android sin ordenador: quien no usa Kinora en el PC puede empezar en el móvil sin "
+        "FilmAffinity, votando películas conocidas y recibiendo recomendaciones de TMDb.",
+    ]),
     ("1.7.0", [
         "Android, mucho más completo: en Para ti eliges Películas, Documentales, Series o "
         "Volver a ver (con «Retirar»), y filtras por Gratis, Lo puedo ver hoy, Joyas poco "
