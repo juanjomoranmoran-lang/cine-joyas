@@ -5,27 +5,45 @@ Cada lista guarda sus películas en orden. Una película que solo conocemos por 
 el id en negativo (-tmdb_id), igual que en las marcas. Todo está en cine.db, así que
 viaja en la copia completa de Google Drive.
 
+Cada cambio (crear, renombrar, borrar, añadir o quitar una película) se apunta además en el
+diario (diario.py), para que lo que hagas en el móvil llegue al ordenador y al revés. Como
+el número de cada lista cambia de un equipo a otro, en el diario la lista va por su nombre:
+por eso no puede haber dos listas que se llamen igual (a la segunda se le añade « (2)»).
+(El orden a mano, «mover», no viaja: en cada equipo se añaden al final.)
+
 Uso en la consola:
     python listas.py             -> tus listas con su progreso
 """
+import json
 import sqlite3
 from datetime import datetime
 
+import diario
 from descargar_votos import RUTA_BD
 
-ESQUEMA = """
-CREATE TABLE IF NOT EXISTS listas (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT, descripcion TEXT, creada TEXT);
-CREATE TABLE IF NOT EXISTS lista_peliculas (
-    lista_id INTEGER, pelicula_id INTEGER, anadida TEXT, orden INTEGER,
-    PRIMARY KEY (lista_id, pelicula_id));
-"""
+ESQUEMA = diario.ESQUEMA_LISTAS
 
 
 def _conectar():
     bd = sqlite3.connect(RUTA_BD, timeout=30)
     bd.executescript(ESQUEMA)
+    diario.preparar(bd)
     return bd
+
+
+def _nombre_libre(bd, nombre, menos=None):
+    """El nombre pedido o, si ya lo tiene otra lista, «nombre (2)», «nombre (3)»..."""
+    nombre = (nombre or "").strip() or "Lista sin nombre"
+    usados = {n for (n,) in bd.execute("SELECT nombre FROM listas WHERE id IS NOT ?", (menos,))}
+    libre, n = nombre, 2
+    while libre in usados:
+        libre, n = f"{nombre} ({n})", n + 1
+    return libre
+
+
+def _nombre(bd, lista_id):
+    fila = bd.execute("SELECT nombre FROM listas WHERE id = ?", (lista_id,)).fetchone()
+    return fila[0] if fila else None
 
 
 def _ahora():
@@ -54,11 +72,14 @@ def una(lista_id):
 
 
 def crear(nombre, descripcion=""):
-    nombre = (nombre or "").strip() or "Lista sin nombre"
     bd = _conectar()
     try:
+        nombre = _nombre_libre(bd, nombre)
+        descripcion = (descripcion or "").strip()
         cur = bd.execute("INSERT INTO listas (nombre, descripcion, creada) VALUES (?, ?, ?)",
-                         (nombre, (descripcion or "").strip(), _ahora()))
+                         (nombre, descripcion, _ahora()))
+        diario.apuntar(bd, "lista_crear", 0, json.dumps(
+            {"nombre": nombre, "descripcion": descripcion}, ensure_ascii=False))
         bd.commit()
         return cur.lastrowid
     finally:
@@ -68,13 +89,18 @@ def crear(nombre, descripcion=""):
 def renombrar(lista_id, nombre, descripcion=None):
     bd = _conectar()
     try:
+        antes = _nombre(bd, lista_id)
+        if antes is None:
+            return
+        nombre = _nombre_libre(bd, nombre, menos=lista_id)
         if descripcion is None:
-            bd.execute("UPDATE listas SET nombre = ? WHERE id = ?",
-                       ((nombre or "").strip() or "Lista sin nombre", lista_id))
+            bd.execute("UPDATE listas SET nombre = ? WHERE id = ?", (nombre, lista_id))
         else:
+            descripcion = descripcion.strip()
             bd.execute("UPDATE listas SET nombre = ?, descripcion = ? WHERE id = ?",
-                       ((nombre or "").strip() or "Lista sin nombre", descripcion.strip(),
-                        lista_id))
+                       (nombre, descripcion, lista_id))
+        diario.apuntar(bd, "lista_renombrar", 0, json.dumps(
+            {"de": antes, "a": nombre, "descripcion": descripcion}, ensure_ascii=False))
         bd.commit()
     finally:
         bd.close()
@@ -83,6 +109,9 @@ def renombrar(lista_id, nombre, descripcion=None):
 def borrar(lista_id):
     bd = _conectar()
     try:
+        nombre = _nombre(bd, lista_id)
+        if nombre is not None:
+            diario.apuntar(bd, "lista_borrar", 0, nombre)
         bd.execute("DELETE FROM lista_peliculas WHERE lista_id = ?", (lista_id,))
         bd.execute("DELETE FROM listas WHERE id = ?", (lista_id,))
         bd.commit()
@@ -101,6 +130,9 @@ def anadir(lista_id, pid):
                            "WHERE lista_id = ?", (lista_id,)).fetchone()[0]
         bd.execute("INSERT INTO lista_peliculas VALUES (?, ?, ?, ?)",
                    (lista_id, pid, _ahora(), orden))
+        nombre = _nombre(bd, lista_id)
+        if nombre is not None:
+            diario.apuntar(bd, "lista+", pid, nombre)
         bd.commit()
         return True
     finally:
@@ -110,8 +142,11 @@ def anadir(lista_id, pid):
 def quitar(lista_id, pid):
     bd = _conectar()
     try:
-        bd.execute("DELETE FROM lista_peliculas WHERE lista_id = ? AND pelicula_id = ?",
-                   (lista_id, pid))
+        cur = bd.execute("DELETE FROM lista_peliculas WHERE lista_id = ? AND pelicula_id = ?",
+                         (lista_id, pid))
+        nombre = _nombre(bd, lista_id)
+        if cur.rowcount and nombre is not None:
+            diario.apuntar(bd, "lista-", pid, nombre)
         bd.commit()
     finally:
         bd.close()

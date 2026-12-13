@@ -405,18 +405,33 @@ def _intercambiar(ruta, avisar):
     bd = _abrir_bd(ruta)
     try:
         mio = f"cambios-{diario.dispositivo()}.json"
-        contenido = json.dumps(diario.mis_entradas(bd), ensure_ascii=False).encode("utf-8")
-        bd.commit()                       # sin dejar nada a medias mientras se sube
-        avisar("Intercambiando votos: subo los de este equipo...", None)
-        drive.subir_pequeno(mio, contenido, archivos.get(mio))
-        registrar(f"  subidos {len(contenido) // 1024} KB")
-        lotes = []
         # Solo se bajan los que han cambiado desde la última vez (cada archivo es un
         # equipo, o una instalación anterior de este mismo ordenador)
         try:
             vistos = json.loads(RUTA_VISTOS.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             vistos = {}
+        # Tras restaurar una copia (o en una instalación nueva) puede faltar aquí algo de lo
+        # que este mismo equipo ya subió: la copia la hizo otro equipo, quizá antes de
+        # mezclarlo. Se recupera de Drive antes de subir, para no pisarlo con menos.
+        if mio in archivos and mio not in vistos:
+            try:
+                propias = json.loads(drive.leer(archivos[mio]).decode("utf-8"))
+                antes = bd.total_changes
+                bd.executemany("INSERT OR IGNORE INTO diario VALUES (?, ?, ?, ?, ?)",
+                               [tuple(e) for e in propias])
+                if bd.total_changes > antes:
+                    registrar(f"  recuperados {bd.total_changes - antes} cambios propios")
+                    diario.reconstruir(bd)
+            except ValueError:
+                pass
+        contenido = json.dumps(diario.mis_entradas(bd), ensure_ascii=False).encode("utf-8")
+        bd.commit()                       # sin dejar nada a medias mientras se sube
+        avisar("Intercambiando votos: subo los de este equipo...", None)
+        drive.subir_pequeno(mio, contenido, archivos.get(mio))
+        vistos[mio] = "propio"
+        registrar(f"  subidos {len(contenido) // 1024} KB")
+        lotes = []
         otros = [(n, a) for n, a in archivos.items() if n.startswith("cambios-") and n != mio
                  and vistos.get(n) != a.get("modifiedTime")]
         for i, (nombre, archivo) in enumerate(otros, 1):

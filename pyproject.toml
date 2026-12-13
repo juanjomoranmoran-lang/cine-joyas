@@ -1,0 +1,99 @@
+# Kinora: configuración de «flet build» para la versión Android (el APK).
+#
+# Solo la usa «flet build apk» (en GitHub, .github/workflows/android.yml). El ejecutable de
+# Windows NO la mira: ese se hace con construir.ps1 + PyInstaller y requirements.txt.
+#
+# La versión de aquí abajo solo cuenta si compilas el APK a mano: el flujo de GitHub usa
+# siempre config.VERSION (--build-version) y avisa si esta se ha quedado atrás. Al subir
+# config.VERSION, sube también esta para no liarte.
+
+[project]
+name = "kinora"
+version = "1.6.1"
+description = "Kinora: tus próximas películas, a partir de lo que ya has visto."
+# Lo que se instala dentro del APK. Solo lo del móvil: nada de pywebview, pystray, Pillow
+# ni PyInstaller, que son del escritorio (requirements.txt). requests y beautifulsoup4 los
+# usan módulos que el móvil importa (donde_ver, nube, descargar_votos, amigos...).
+dependencies = [
+    "flet==1.1.2",
+    "requests>=2.31",
+    "beautifulsoup4>=4.12",
+]
+
+[tool.flet]
+product = "Kinora"                 # el nombre que se ve bajo el icono
+org = "com.kinora"
+bundle_id = "com.kinora.app"       # NO lo cambies nunca: Android lo trata como otra app
+company = "Kinora"
+copyright = "Kinora"
+
+[tool.flet.app]
+# El móvil arranca por movil.py (main(page)); el escritorio sigue siendo cine_joyas.py
+module = "movil"
+# flet build deja fuera .env por ser un archivo oculto: aquí se pide que vaya dentro, como
+# las claves van dentro del ejecutable de Windows. En GitHub lo escribe android.yml con los
+# secretos; si compilas a mano, irá tu .env
+include = [".env"]
+# Lo que no va en el APK. Cada ruta se compara entera (sin comodines «*»), y una carpeta
+# quita todo lo que tiene dentro. build/ ya lo quita flet solo, y .venv, .github y
+# __pycache__ también (ocultos o entornos de Python).
+# Respaldos con fecha nuevos: añádelos aquí si los subes a GitHub (lo normal es que no).
+exclude = [
+    # tus datos y lo que se genera en tu PC: el móvil crea los suyos
+    "datos",
+    "cache",
+    "dist",
+    "muestras",
+    "datos_de_dist_apartados",
+    "estado_gestor.json",
+    "registro_gestor.csv",
+    "palabras_pendientes.csv",
+    "almas.txt",
+    "mediciones.csv",
+    "informe_limites.txt",
+    "salida_gestor.txt",
+    "clave_incluida.py",
+    # respaldos y capturas del rediseño
+    "respaldo_160",
+    "respaldo_antes_160_20261213_1104",
+    "respaldo_antes_pruebas",
+    "respaldo_antes_rediseno",
+    "respaldo_antes_renombrar",
+    "capturas_rediseno",
+    # originales de la marca (lo que usa la app ya está en assets/)
+    "marca",
+    # cosas de construir el ejecutable de Windows
+    "construir.ps1",
+    "Kinora.spec",
+    "icono.ico",
+    "requirements.txt",
+]
+
+[tool.flet.android]
+# Fondo del icono adaptativo. assets/icon_android.png es opaco (crema de la marca, de
+# borde a borde), así que este negro solo se vería si un día el icono fuera transparente
+adaptive_icon_background = "#0B0B0C"
+# Un solo APK para todos los móviles (más grande, pero se comparte y se instala sin pensar)
+split_per_abi = false
+# INTERNET ya va por defecto en flet build; se deja escrito para que se vea
+[tool.flet.android.permission]
+"android.permission.INTERNET" = true
+
+# Pantalla de arranque de Android: negro de la marca con el símbolo
+# (assets/splash_android.png), igual en tema claro y oscuro
+[tool.flet.splash]
+color = "#0B0B0C"
+dark_color = "#0B0B0C"
+
+# Lo que se ve mientras Python arranca (tras la pantalla de arranque): también en negro
+[tool.flet.boot_screen.flet]
+theme_mode = "dark"
+bgcolor_light = "#0B0B0C"
+bgcolor_dark = "#0B0B0C"
+spinner_color_light = "#FFAA1F"
+spinner_color_dark = "#FFAA1F"
+spinner_size = 28
+text_color_light = "#F4F1EA"
+text_color_dark = "#F4F1EA"
+prepare_message = "Preparando Kinora…"
+startup_message = "Abriendo Kinora…"

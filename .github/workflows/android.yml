@@ -1,0 +1,181 @@
+# Kinora: construye la versión Android (el APK) en GitHub.
+#
+# Cómo se usa:
+#   - A mano: en GitHub, pestaña «Actions» > «Compilar Android» > «Run workflow». Tarda
+#     unos 15-25 minutos (la primera parte es instalar Flutter y el SDK de Android).
+#     El APK se descarga al final de la página de esa ejecución, en «Artifacts», como
+#     «kinora-android» (GitHub lo da metido en un zip: dentro está Kinora-<versión>-android.apk).
+#   - Al publicar una versión: la misma etiqueta que publicar.yml (git tag v1.2.0 y
+#     git push origin main v1.2.0). Además de guardarlo en «Artifacts», el APK se añade a
+#     la release de esa etiqueta, junto al zip de Windows, como Kinora-1.2.0-android.apk.
+# Para instalarlo en el móvil: se descarga el .apk y se abre (Android pide permitir
+# «instalar apps de origen desconocido» para el navegador o el gestor de archivos).
+#
+# Claves (Settings > Secrets and variables > Actions), las mismas que publicar.yml:
+# TMDB_TOKEN, GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET. Van dentro del APK (en su .env),
+# igual que dentro del ejecutable de Windows. Sin TMDB_TOKEN no se construye nada.
+#
+# Firma (opcional pero importante, ver «Firma del APK» más abajo): ANDROID_KEYSTORE_BASE64,
+# ANDROID_KEYSTORE_PASSWORD y ANDROID_KEY_ALIAS. Sin ellos el APK sale firmado con una
+# clave de pruebas distinta en cada ejecución, y el móvil no deja instalar una versión
+# nueva encima de la anterior: hay que desinstalar (y se pierden los datos del móvil).
+
+name: Compilar Android
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Igual que publicar.yml: sin la clave de TMDb no se construye (saldría una app que no
+    # recomienda hasta que cada usuario ponga la suya, y en el móvil eso es muy incómodo)
+    env:
+      CON_CLAVES: ${{ secrets.TMDB_TOKEN != '' }}
+      CON_FIRMA: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      # Salida sin colores ni animaciones, con un grupo plegable por paso
+      FLET_CLI_LOG_FORMAT: github
+    steps:
+      - name: Aviso si faltan las claves
+        if: env.CON_CLAVES != 'true'
+        run: echo "::notice::Falta el secreto TMDB_TOKEN; no construyo el APK."
+
+      - uses: actions/checkout@v4
+        if: env.CON_CLAVES == 'true'
+
+      - uses: actions/setup-python@v5
+        if: env.CON_CLAVES == 'true'
+        with:
+          python-version: "3.12"
+
+      # flet build instala por su cuenta Flutter (la versión exacta que pide flet 1.1.2),
+      # el JDK 17 y el SDK de Android; aquí no hace falta nada más
+      - name: Instalar flet (con la herramienta de compilar)
+        if: env.CON_CLAVES == 'true'
+        run: python -m pip install "flet[cli]==1.1.2"
+
+      - name: Versión (de config.VERSION)
+        if: env.CON_CLAVES == 'true'
+        run: |
+          version=$(python -c "import config; print(config.VERSION)")
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # Número interno de Android: tiene que crecer en cada versión para que el móvil
+          # acepte actualizar (1.6.1 -> 10601, 1.10.0 -> 11000)
+          IFS=. read -r mayor menor parche <<< "$version"
+          echo "NUMERO=$(( mayor * 10000 + menor * 100 + ${parche:-0} ))" >> "$GITHUB_ENV"
+          toml=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          if [ "$toml" != "$version" ]; then
+            echo "::warning::pyproject.toml dice $toml y config.VERSION $version; uso $version (sube también la de pyproject.toml)."
+          fi
+
+      - name: Comprobar que la etiqueta y config.VERSION coinciden
+        if: env.CON_CLAVES == 'true' && startsWith(github.ref, 'refs/tags/')
+        run: |
+          if [ "v$VERSION" != "${{ github.ref_name }}" ]; then
+            echo "::error::La etiqueta es ${{ github.ref_name }} pero config.VERSION es $VERSION"
+            exit 1
+          fi
+
+      - name: Claves que van dentro del APK
+        if: env.CON_CLAVES == 'true'
+        env:
+          TMDB_TOKEN: ${{ secrets.TMDB_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          : > .env
+          echo "TMDB_TOKEN=$TMDB_TOKEN" >> .env
+          if [ -n "$GOOGLE_CLIENT_ID" ]; then
+            echo "GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID" >> .env
+            echo "GOOGLE_CLIENT_SECRET=$GOOGLE_CLIENT_SECRET" >> .env
+          else
+            echo "::notice::Sin GOOGLE_CLIENT_ID: el APK no trae la copia en Google Drive configurada."
+          fi
+
+      # Firma del APK: con la misma clave siempre, cada APK nuevo se instala encima del
+      # anterior sin perder nada. Para crearla una vez (en cualquier PC con Java):
+      #     keytool -genkey -v -keystore kinora.jks -keyalg RSA -keysize 2048 -validity 10000 -alias kinora
+      # y guarda en los secretos: ANDROID_KEYSTORE_BASE64 (el archivo en base64:
+      # «base64 -w0 kinora.jks», o en PowerShell
+      # [Convert]::ToBase64String([IO.File]::ReadAllBytes("kinora.jks"))),
+      # ANDROID_KEYSTORE_PASSWORD y ANDROID_KEY_ALIAS (kinora). Guarda kinora.jks y su
+      # contraseña en sitio seguro: si se pierde, no hay forma de firmar igual otra vez.
+      - name: Preparar la firma
+        if: env.CON_CLAVES == 'true' && env.CON_FIRMA == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          # Fuera de la carpeta del proyecto, para que no acabe dentro del APK
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/kinora.jks"
+          {
+            echo "FLET_ANDROID_SIGNING_KEY_STORE=$RUNNER_TEMP/kinora.jks"
+            echo "FLET_ANDROID_SIGNING_KEY_STORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+            echo "FLET_ANDROID_SIGNING_KEY_ALIAS=${ANDROID_KEY_ALIAS:-kinora}"
+          } >> "$GITHUB_ENV"
+
+      - name: Aviso si no hay firma
+        if: env.CON_CLAVES == 'true' && env.CON_FIRMA != 'true'
+        run: echo "::notice::Sin ANDROID_KEYSTORE_BASE64 el APK va firmado con una clave de pruebas; para actualizarlo habrá que desinstalar el anterior."
+
+      - name: Construir el APK
+        if: env.CON_CLAVES == 'true'
+        run: |
+          flet build apk . --yes --verbose \
+            --module-name movil \
+            --build-version "$VERSION" \
+            --build-number "$NUMERO"
+          # Un nombre que diga qué es, como el zip de Windows
+          apk=$(find build/apk -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -z "$apk" ]; then
+            echo "::error::flet build no ha dejado ningún .apk en build/apk"
+            ls -la build/apk || true
+            exit 1
+          fi
+          mkdir -p salida
+          cp "$apk" "salida/Kinora-$VERSION-android.apk"
+
+      # Las claves solo tienen que estar dentro del APK: se borran antes de subir nada
+      # (de los artefactos solo sale el .apk de salida/, nunca build/ ni .env)
+      - name: Borrar las claves
+        if: always()
+        run: rm -f .env "$RUNNER_TEMP/kinora.jks"
+
+      - name: Guardar el APK en «Artifacts»
+        if: env.CON_CLAVES == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kinora-android
+          path: salida/Kinora-*-android.apk
+          if-no-files-found: error
+
+      # publicar.yml crea la release de la etiqueta (con sus notas) al subir el zip de
+      # Windows. Se espera a que exista para añadir el APK a esa misma, en vez de crear otra
+      # a la vez (si en 20 minutos no aparece, action-gh-release la crea y publicar.yml
+      # añadirá luego el zip a ella)
+      - name: Esperar a la release de Windows
+        if: env.CON_CLAVES == 'true' && startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for intento in $(seq 1 40); do
+            if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+              echo "La release ${{ github.ref_name }} ya existe."
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::notice::La release ${{ github.ref_name }} no existe todavía; se crea ahora."
+
+      - name: Añadir el APK a la release
+        if: env.CON_CLAVES == 'true' && startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: salida/Kinora-*-android.apk

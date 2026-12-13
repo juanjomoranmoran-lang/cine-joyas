@@ -253,8 +253,11 @@ def google_incluida():
 
 
 def token_tmdb():
-    """La clave de TMDb: la de Ajustes (.env) si se ha puesto una; si no, la incluida."""
-    return (leer_env().get("TMDB_TOKEN") or "").strip() or clave_tmdb_incluida()
+    """La clave de TMDb: la de Ajustes (.env) si se ha puesto una; si no, la del entorno
+    (el móvil la pone ahí al arrancar, desde el .env que va con la aplicación, ver
+    movil_nube.cargar_claves); si no, la incluida."""
+    return ((leer_env().get("TMDB_TOKEN") or "").strip()
+            or (os.environ.get("TMDB_TOKEN") or "").strip() or clave_tmdb_incluida())
 
 
 # ---------- archivo .env (claves) ----------
