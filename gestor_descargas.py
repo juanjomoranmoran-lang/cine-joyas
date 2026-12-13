@@ -527,6 +527,15 @@ def completar_con_tmdb(bd):
             raise Parado()
         return codigo == 0
 
+    # Letterboxd: su RSS público (otro servidor, no gasta FilmAffinity); se limita solo
+    # a una lectura cada 3 horas y deja propuestas en Ajustes y en «Hoy en Kinora»
+    try:
+        import letterboxd
+        nuevas = letterboxd.actualizar_desde_rss()
+        if nuevas:
+            print(f"\nLetterboxd: {nuevas} notas nuevas para poner en FilmAffinity.")
+    except Exception as error:
+        print(f"\nNo he podido mirar Letterboxd ({error}).")
     if toca("wikidata", DIAS_WIKIDATA):
         if lanzar("Correspondencias FilmAffinity-TMDb de Wikidata...", "wikidata"):
             apuntar(bd, "wikidata", hoy.isoformat())

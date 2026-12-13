@@ -36,7 +36,9 @@ import config
 
 CARPETA = Path("datos") / "letterboxd"
 TOPE_BYTES = 900_000              # el importador admite 1 MB por archivo
-AJUSTE_EXPORTADO = "letterboxd_exportado"   # huellas de lo ya enviado (fa_id -> nota)
+AJUSTE_EXPORTADO = "letterboxd_exportado"   # huellas de lo ya subido (fa_id -> nota)
+AJUSTE_POR_CONFIRMAR = "letterboxd_por_confirmar"   # lo del último archivo, hasta que digas «ya está»
+URL_IMPORTAR = "https://letterboxd.com/import/"
 NS = {"letterboxd": "https://letterboxd.com", "tmdb": "https://themoviedb.org"}
 
 
@@ -47,6 +49,12 @@ def a_estrellas(nota10):
     return round(int(nota10) / 2, 1)
 
 
+def estrellas_texto(nota10):
+    """7 -> «3,5 estrellas» (la letra de Kinora no tiene el signo ★)."""
+    e = a_estrellas(nota10)
+    return f"{e:g}".replace(".", ",") + (" estrella" if e == 1 else " estrellas")
+
+
 def a_nota10(estrellas):
     """Letterboxd 0,5-5 -> FA 1-10 (exacto: 3,5 -> 7)."""
     return max(1, min(10, round(float(estrellas) * 2)))
@@ -54,13 +62,38 @@ def a_nota10(estrellas):
 
 # ---------- Kinora/FA -> Letterboxd ----------
 
+TIPOS_FUERA = ("Serie de TV", "Miniserie de TV", "Episodio", "Videojuego", "Videoclip",
+               "Interactivo")
+
+
+def _mis_notas(bd, usuario):
+    """Tus notas tal como las ve Kinora: las de FilmAffinity y, encima, las que has
+    puesto en Kinora (votos_locales) aunque aún no hayan llegado a FilmAffinity."""
+    notas = {pid: (n, f) for pid, n, f in bd.execute(
+        "SELECT pelicula_id, nota, fecha FROM votos WHERE usuario_id = ?", (usuario,))}
+    try:
+        for pid, n, f in bd.execute("SELECT pelicula_id, nota, fecha FROM votos_locales"):
+            notas[pid] = (n, f)
+        quitados = [q for (q,) in bd.execute("SELECT pelicula_id FROM quitados")]
+    except sqlite3.OperationalError:
+        quitados = []
+    for q in quitados:
+        notas.pop(q, None)
+    return {pid: (max(1, min(10, round(n))), f) for pid, (n, f) in notas.items()}
+
+
 def _mis_votos(bd, usuario):
-    return bd.execute(
-        "SELECT v.pelicula_id, v.nota, v.fecha, p.titulo, p.anio, p.directores, "
-        "       t.tmdb_id, t.tipo, t.titulo_original "
-        "FROM votos v JOIN peliculas p ON p.id = v.pelicula_id "
-        "LEFT JOIN tmdb t ON t.fa_id = v.pelicula_id "
-        "WHERE v.usuario_id = ?", (usuario,)).fetchall()
+    notas = _mis_notas(bd, usuario)
+    datos = {fila[0]: fila[1:] for fila in bd.execute(
+        "SELECT p.id, p.titulo, p.anio, p.directores, p.tipo, t.tmdb_id, t.tipo, "
+        "       t.titulo_original "
+        "FROM peliculas p LEFT JOIN tmdb t ON t.fa_id = p.id")}
+    for pid, (nota, fecha) in notas.items():
+        if pid in datos:
+            titulo, anio, directores, tipo_fa, tmdb_id, tipo, original = datos[pid]
+            if tipo_fa in TIPOS_FUERA:
+                tipo = "tv"
+            yield pid, nota, fecha, titulo, anio, directores, tmdb_id, tipo, original
 
 
 def exportar(todo=False, con_fecha=False, ruta=config.RUTA_BD):
@@ -89,6 +122,8 @@ def exportar(todo=False, con_fecha=False, ruta=config.RUTA_BD):
     bd.close()
 
     CARPETA.mkdir(parents=True, exist_ok=True)
+    for viejo in CARPETA.glob("kinora-a-letterboxd-*.csv"):
+        viejo.unlink()           # que en la carpeta solo esté lo que hay que subir ahora
     columnas = ["tmdbID", "Title", "Year", "Directors", "Rating10"] + (["WatchedDate"] if con_fecha else [])
     archivos, trozo, n = [], None, 0
     for fila in filas:
@@ -104,9 +139,19 @@ def exportar(todo=False, con_fecha=False, ruta=config.RUTA_BD):
         escritor.writerow(fila)
     if trozo is not None:
         archivos.append(_guardar(trozo, n))
-    config.guardar(AJUSTE_EXPORTADO, json.dumps(huellas), ruta)
+    # Solo cuenta como subido cuando confirmas que lo has importado (confirmar_subida):
+    # si no llegas a subirlo, la próxima vez vuelve a salir
+    config.guardar(AJUSTE_POR_CONFIRMAR, json.dumps(huellas), ruta)
     return archivos, {"exportadas": len(filas), "series_omitidas": series,
                       "sin_tmdb": sin_tmdb, "ya_enviadas": len(huellas) - len(filas)}
+
+
+def confirmar_subida(ruta=config.RUTA_BD):
+    """El usuario ha importado en Letterboxd el último archivo."""
+    huellas = config.leer(AJUSTE_POR_CONFIRMAR, None, ruta)
+    if huellas:
+        config.guardar(AJUSTE_EXPORTADO, huellas, ruta)
+        config.guardar(AJUSTE_POR_CONFIRMAR, None, ruta)
 
 
 def _guardar(trozo, n):
@@ -193,8 +238,7 @@ def diferencias(entradas, ruta=config.RUTA_BD):
     """Qué notas de Letterboxd faltan o difieren en FA. Nunca decide sola cuál gana."""
     casadas, sin_casar = casar(entradas, ruta)
     bd = sqlite3.connect(ruta)
-    mias = dict(bd.execute("SELECT pelicula_id, nota FROM votos WHERE usuario_id = ?",
-                           (config.mi_usuario(ruta),)))
+    mias = {pid: n for pid, (n, _) in _mis_notas(bd, config.mi_usuario(ruta)).items()}
     bd.close()
     faltan = [e for e in casadas if e.get("nota10") and e["fa_id"] not in mias]
     distintas = [{**e, "nota_fa": mias[e["fa_id"]]} for e in casadas
@@ -220,7 +264,7 @@ def guardar_propuestas(dif, ruta=config.RUTA_BD):
     bd = config.conectar(ruta)
     try:
         bd.executescript(ESQUEMA)
-        nuevas = 0
+        nuevas, para_hoy = 0, []
         for e in dif["faltan_en_fa"] + dif["notas_distintas"]:
             previa = bd.execute("SELECT nota_lb, estado FROM letterboxd_propuestas WHERE fa_id = ?",
                                 (e["fa_id"],)).fetchone()
@@ -230,25 +274,54 @@ def guardar_propuestas(dif, ruta=config.RUTA_BD):
                        (e["fa_id"], e["nota10"], e.get("nota_fa"), e.get("visto") or e.get("fecha"),
                         e.get("titulo"), date.today().isoformat()))
             nuevas += 1
+            para_hoy.append(e)
         bd.commit()
-        return nuevas
     finally:
         bd.close()
+    for e in para_hoy:           # después de guardar: hoy.py escribe con su propia conexión
+        _linea_hoy(e, ruta)
+    return nuevas
+
+
+def _linea_hoy(e, ruta):
+    """Una línea en «Hoy en Kinora»; al pulsarla se abre la ficha, donde se puede votar."""
+    try:
+        import hoy
+        nota = e["nota10"]
+        if e.get("nota_fa"):
+            despues = f" en Letterboxd; en FilmAffinity tiene un {e['nota_fa']}."
+        else:
+            despues = " en Letterboxd, y aún no está en FilmAffinity."
+        hoy.anadir(f"Le diste un {nota} ({estrellas_texto(nota)}) a ", pid=e["fa_id"],
+                   titulo=e.get("titulo"), despues=despues, origen="letterboxd",
+                   ruta=ruta)
+    except Exception:
+        pass        # «Hoy» es un extra: si falla, la propuesta sigue en Ajustes
 
 
 def propuestas(ruta=config.RUTA_BD):
+    """Las que siguen pendientes. Si ya has puesto esa nota (en la ficha, por ejemplo),
+    la propuesta se da por hecha sola."""
     bd = config.conectar(ruta)
     try:
         bd.executescript(ESQUEMA)
-        return bd.execute("SELECT fa_id, titulo, nota_lb, nota_fa, visto FROM letterboxd_propuestas "
-                          "WHERE estado = 'nueva' ORDER BY visto DESC").fetchall()
+        mias = {pid: n for pid, (n, _) in _mis_notas(bd, config.mi_usuario(ruta)).items()}
+        filas = bd.execute("SELECT fa_id, titulo, nota_lb, nota_fa, visto FROM letterboxd_propuestas "
+                           "WHERE estado = 'nueva' ORDER BY visto DESC").fetchall()
+        hechas = [f[0] for f in filas if mias.get(f[0]) == f[2]]
+        if hechas:
+            bd.executemany("UPDATE letterboxd_propuestas SET estado = 'aceptada' WHERE fa_id = ?",
+                           [(h,) for h in hechas])
+            bd.commit()
+        return [f for f in filas if f[0] not in hechas]
     finally:
         bd.close()
 
 
 def resolver(fa_ids, aceptar, ruta=config.RUTA_BD):
     """Marca propuestas como aceptadas o descartadas. Las aceptadas devuelven
-    {fa_id: nota} para pasárselo tal cual a pedir_votos_fa (ayudante votar_fa)."""
+    {fa_id: nota}: la ventana las vota con rec.votar() y enviar_votos_a_fa(), como
+    cualquier voto hecho en Kinora."""
     bd = config.conectar(ruta)
     try:
         marcas = ",".join("?" * len(fa_ids))
@@ -260,6 +333,16 @@ def resolver(fa_ids, aceptar, ruta=config.RUTA_BD):
         return votos if aceptar else {}
     finally:
         bd.close()
+
+
+def usuario_de_texto(texto):
+    """Acepta «juanjo», «@juanjo» o el enlace a su perfil de Letterboxd."""
+    texto = (texto or "").strip()
+    m = re.search(r"letterboxd\.com/([A-Za-z0-9_]+)", texto)
+    if m:
+        return m.group(1)
+    texto = texto.lstrip("@")
+    return texto if re.fullmatch(r"[A-Za-z0-9_]+", texto) else None
 
 
 def actualizar_desde_rss(ruta=config.RUTA_BD, forzar=False):
@@ -287,6 +370,7 @@ def main():
         print(json.dumps(resumen, ensure_ascii=False))
         for a in archivos:
             print("  ", a)
+        confirmar_subida()
         print("Súbelos en https://letterboxd.com/import/")
     elif orden in ("rss", "zip"):
         entradas = leer_rss(sys.argv[2]) if orden == "rss" else leer_zip(sys.argv[2])["notas"]
