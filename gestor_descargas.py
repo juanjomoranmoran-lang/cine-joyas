@@ -51,6 +51,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import traceback
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -96,6 +97,8 @@ DIAS_RELACIONES = 7
 DIAS_ESTRENOS = 7           # la lista de estrenos de TMDb se renueva cada semana
 PUERTO_CERROJO = 47231      # sirve para saber si ya hay un gestor funcionando
 HORAS_MIS_VOTOS = 3         # en modo continuo, cada cuánto se miran tus votos nuevos
+MINUTOS_VOTOS_RECIENTES = 60  # entre pasada y pasada, un vistazo (1 página) a tus últimos votos
+MINUTOS_TRAS_FALLO = 15     # si una pasada falla por un error inesperado, se reintenta luego
 HORAS_ENTRE_PASADAS = 3
 SALIDA = Path("datos") / "salida_gestor.txt"
 # Órdenes que la ventana puede mandar al gestor por el puerto del cerrojo
@@ -394,6 +397,34 @@ def mis_votos_tanda(con, bd, primera, ultima=None):
                     ultima=ultima, progreso=progreso)
     if not progreso.get("pagina"):
         apuntar(bd, "mis_votos_completos", "si")     # ha llegado al final de la lista
+
+
+def vistazo_mis_votos(bd, estado):
+    """Entre pasada y pasada: la primera página de tus votos (una sola petición si no hay
+    nada nuevo), para que lo que votes en FilmAffinity llegue en menos de una hora.
+    Respeta la pausa tras un freno y el ritmo de siempre."""
+    if not valor(bd, "mis_votos_completos"):
+        return
+    if estado.get("ultimo_freno") and datetime.now() < (
+            datetime.fromisoformat(estado["ultimo_freno"]) + timedelta(hours=HORAS_TRAS_FRENO)):
+        return
+    try:
+        print(f"\n[{datetime.now():%H:%M}] Vistazo a tus votos más recientes")
+        antes = bd.total_changes
+        descargar_lista(ConexionPrudente(estado), bd, MI_USUARIO, False)
+        votos_al_dia(bd)
+        if bd.total_changes - antes > 2:     # algo más que apuntar la hora del vistazo
+            # La ventana, al leer esta línea, recarga y sube la copia a Google Drive
+            # (así el móvil también se entera)
+            print(f"Pasada terminada a las {datetime.now():%H:%M} (tus votos nuevos).")
+    except Frenado as e:
+        print(f"{e}.")
+    except (KeyboardInterrupt, Parado):
+        raise
+    except Exception as error:
+        print("No he podido mirar tus votos:", repr(error))
+    guardar_estado(estado)
+    sys.stdout.flush()
 
 
 def una_pasada(bd, con):
@@ -792,6 +823,21 @@ def main():
             print("\nParado. Al relanzarlo seguirá por donde iba.")
             sys.stdout.flush()
             return
+        except Exception:
+            # Un fallo inesperado no debe dejar de actualizar tus votos para siempre
+            # (el 13/12 una pasada se cayó y no volvió a mirar nada en todo el día).
+            if not continuo:
+                raise
+            traceback.print_exc()
+            guardar_estado(estado)
+            print(f"\nLa pasada ha fallado; lo reintento en {MINUTOS_TRAS_FALLO} min.")
+            bandeja.titulo("un fallo en la pasada; lo reintento en un rato")
+            sys.stdout.flush()
+            AHORA.wait(MINUTOS_TRAS_FALLO * 60)
+            if PARAR.is_set():
+                bandeja.quitar()
+                return
+            continue
         if not continuo:
             print(f"\nPasada terminada a las {datetime.now():%H:%M}.")
             return
@@ -800,7 +846,14 @@ def main():
               f"Siguiente revisión a las {siguiente:%H:%M}.")
         bandeja.titulo(f"todo al día · próxima revisión a las {siguiente:%H:%M}")
         sys.stdout.flush()
-        AHORA.wait(HORAS_ENTRE_PASADAS * 3600)
+        while not AHORA.is_set() and not PARAR.is_set():
+            queda = (siguiente - datetime.now()).total_seconds()
+            if queda <= 0:
+                break
+            if AHORA.wait(min(queda, MINUTOS_VOTOS_RECIENTES * 60)) or PARAR.is_set():
+                break
+            if (siguiente - datetime.now()).total_seconds() > 60:
+                vistazo_mis_votos(bd, estado)
         if PARAR.is_set():
             bandeja.quitar()
             print("\nParado. Al relanzarlo seguirá por donde iba.")
