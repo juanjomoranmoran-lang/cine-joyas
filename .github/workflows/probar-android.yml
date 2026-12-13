@@ -1,0 +1,87 @@
+# Kinora: prueba el APK publicado en un emulador de Android.
+#
+# Instala el APK de una release (el de x86_64, el que entiende el emulador), abre la app,
+# recorre las pestañas de abajo, abre una tarjeta, vuelve atrás, prueba el enlace del QR
+# (kinora://enlazar con un código falso) y el giro de pantalla, y guarda capturas y el
+# registro (logcat) como artefacto «prueba-android».
+#
+# Se lanza sola cuando «Compilar Android» termina bien en una etiqueta, o a mano
+# (Actions > Probar Android > Run workflow) indicando la versión.
+
+name: Probar Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Etiqueta de la release (p. ej. v1.6.2); vacío = la última"
+        required: false
+        default: ""
+  workflow_run:
+    workflows: ["Compilar Android"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  emulador:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ github.event.inputs.version || github.event.workflow_run.head_branch || '' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Activar KVM (emulador acelerado)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Bajar el APK de la release
+        run: |
+          if [ -z "$VERSION" ]; then VERSION=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName); fi
+          echo "Versión: $VERSION"
+          mkdir -p apk prueba
+          gh release download "$VERSION" -R "$GITHUB_REPOSITORY" -p "*android-x86_64.apk" -D apk \
+            || gh release download "$VERSION" -R "$GITHUB_REPOSITORY" -p "*android.apk" -D apk
+          ls -la apk | tee prueba/apk.txt
+          unzip -l apk/*.apk | grep -o 'lib/[^/]*/' | sort -u | tee prueba/arquitecturas.txt
+
+      # Cada línea de «script» se ejecuta por separado. quitar.sh cierra los avisos del
+      # sistema («X no responde» del lanzador del emulador), que tapaban la app.
+      - name: Emulador, instalar y recorrer la app
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096
+          script: |
+            printf '#!/bin/sh\nadb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1\nadb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1\nif adb shell cat /sdcard/u.xml | grep -qi "responding"; then adb shell input keyevent KEYCODE_BACK; fi\n' > quitar.sh && chmod +x quitar.sh
+            sleep 30; ./quitar.sh
+            adb install -r apk/*.apk 2>&1 | tee prueba/instalar.txt
+            adb logcat -c
+            adb shell monkey -p com.kinora.app -c android.intent.category.LAUNCHER 1
+            sleep 45; ./quitar.sh; sleep 3
+            adb exec-out screencap -p > prueba/01-inicio.png
+            adb shell wm size | tee prueba/pantalla.txt
+            W=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f1); H=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f2); Y=$((H - H / 30)); for i in 1 2 3 4 5; do ./quitar.sh; X=$((W * (2 * i - 1) / 10)); adb shell input tap $X $Y; sleep 8; adb exec-out screencap -p > prueba/0$((i + 1))-pestana-$i.png; done
+            W=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f1); H=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f2); ./quitar.sh; adb shell input tap $((W / 10)) $((H - H / 30)); sleep 6; adb shell input tap $((W / 2)) $((H / 3)); sleep 10; adb exec-out screencap -p > prueba/07-toque.png
+            adb shell input keyevent KEYCODE_BACK; sleep 5; adb exec-out screencap -p > prueba/08-atras.png
+            adb shell am start -a android.intent.action.VIEW -d "kinora://enlazar?c=codigo-de-prueba" com.kinora.app; sleep 10; adb exec-out screencap -p > prueba/09-enlace-qr-falso.png
+            adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 1; sleep 8; adb exec-out screencap -p > prueba/10-girada.png; adb shell settings put system user_rotation 0; sleep 4
+            adb shell pidof com.kinora.app > prueba/sigue-viva.txt || echo "LA APP SE HA CERRADO" > prueba/sigue-viva.txt
+            adb logcat -d > prueba/logcat-completo.txt || true
+            PID=$(cat prueba/sigue-viva.txt); grep -E " $PID " prueba/logcat-completo.txt > prueba/logcat-kinora.txt || true
+            grep -iE "python|flet|traceback|exception|FATAL|kinora" prueba/logcat-completo.txt | tail -400 > prueba/logcat-errores.txt || true
+
+      - name: Guardar capturas y registro
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prueba-android
+          path: prueba/

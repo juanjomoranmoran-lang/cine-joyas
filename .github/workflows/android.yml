@@ -133,14 +133,16 @@ jobs:
             --build-version "$VERSION" \
             --build-number "$NUMERO"
           # Un nombre que diga qué es, como el zip de Windows
-          apk=$(find build/apk -maxdepth 1 -name "*.apk" | head -n 1)
-          if [ -z "$apk" ]; then
-            echo "::error::flet build no ha dejado ningún .apk en build/apk"
-            ls -la build/apk || true
+          ls -la build/apk || true
+          movil=$(find build/apk -maxdepth 1 -name "*arm64*.apk" | head -n 1)
+          emulador=$(find build/apk -maxdepth 1 -name "*x86_64*.apk" | head -n 1)
+          if [ -z "$movil" ]; then
+            echo "::error::flet build no ha dejado el .apk de arm64 en build/apk"
             exit 1
           fi
           mkdir -p salida
-          cp "$apk" "salida/Kinora-$VERSION-android.apk"
+          cp "$movil" "salida/Kinora-$VERSION-android.apk"
+          if [ -n "$emulador" ]; then cp "$emulador" "salida/Kinora-$VERSION-android-x86_64.apk"; fi
 
       # Las claves solo tienen que estar dentro del APK: se borran antes de subir nada
       # (de los artefactos solo sale el .apk de salida/, nunca build/ ni .env)
@@ -153,7 +155,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: kinora-android
-          path: salida/Kinora-*-android.apk
+          path: salida/Kinora-*-android*.apk
           if-no-files-found: error
 
       # publicar.yml crea la release de la etiqueta (con sus notas) al subir el zip de
@@ -178,4 +180,4 @@ jobs:
         if: env.CON_CLAVES == 'true' && startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: salida/Kinora-*-android.apk
+          files: salida/Kinora-*-android*.apk

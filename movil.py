@@ -593,12 +593,27 @@ def main(page: ft.Page):
 
         def tarea():
             try:
-                with candado:
-                    if estado["rec"]:
-                        estado["rec"].cerrar()
-                        estado["rec"] = None
-                    resultado = movil_nube.sincronizar(lambda t, f=None: None)
-                    cargar_recomendador()
+                nueva = not config.RUTA_BD.exists() or movil_nube.hay_copia_nueva()
+                if nueva:
+                    # Baja la copia completa: mientras, sin recomendador (se reemplaza la base)
+                    aviso("Bajando los datos de tu ordenador...")
+                    with candado:
+                        if estado["rec"]:
+                            estado["rec"].cerrar()
+                            estado["rec"] = None
+                        resultado = movil_nube.sincronizar(lambda t, f=None: None)
+                        cargar_recomendador()
+                else:
+                    # Solo intercambia votos y marcas: la app sigue usable, y el recomendador
+                    # se recarga aparte solo si han llegado cambios de otros equipos
+                    with candado:
+                        resultado = movil_nube.sincronizar(lambda t, f=None: None)
+                    if (resultado or {}).get("cambios"):
+                        nuevo = Recomendador()
+                        with candado:
+                            viejo, estado["rec"] = estado["rec"], nuevo
+                        if viejo:
+                            viejo.cerrar()
                 aviso((resultado or {}).get("texto") or "Sincronizado.")
             except Exception as error:
                 aviso(str(error) or "No se ha podido sincronizar.")

@@ -21,6 +21,10 @@ NOVEDADES = [
         "móvil vuelven al ordenador, y él los pasa a FilmAffinity.",
         "«Enlazar el móvil (QR)», en Copia en Google Drive: conecta Kinora del móvil a tu "
         "Drive apuntando la cámara a un código, sin iniciar sesión en Google en el móvil.",
+        "El APK pesa mucho menos (unos 57 MB en vez de 147): solo lleva lo de los móviles "
+        "actuales (arm64).",
+        "En el móvil, al abrir solo se baja la copia completa del ordenador cuando hay una "
+        "nueva; si no, se intercambian los votos sin parar la app.",
     ]),
     ("1.6.1", [
         "«Actividad de tus amigos»: lo que van votando tus amigos de FilmAffinity, del más "
