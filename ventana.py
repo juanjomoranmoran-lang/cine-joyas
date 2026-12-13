@@ -2581,9 +2581,9 @@ def main(page: ft.Page):
                 ft.Text("Con Kinora ya instalado en el móvil, apunta la cámara a este código "
                         "y toca el aviso para abrirlo en Kinora. El móvil usará tu Drive sin "
                         "pedirte que inicies sesión en Google.", size=14, color=TEXTO),
-                ft.Container(ft.Image(src=imagen.getvalue(), width=300, height=300),
-                             bgcolor="#FFFFFF", padding=10, border_radius=12,
-                             alignment=ft.Alignment.CENTER),
+                ft.Row([ft.Container(ft.Image(src=imagen.getvalue(), width=300, height=300),
+                                     bgcolor="#FFFFFF", padding=10, border_radius=12)],
+                       alignment=ft.MainAxisAlignment.CENTER),
                 ft.Text("Este código da acceso a la copia de Kinora en tu Drive: no lo "
                         "fotografíes ni lo enseñes. Se esconde solo en dos minutos.",
                         size=13, color=GRIS),
@@ -2599,6 +2599,7 @@ def main(page: ft.Page):
                     except Exception:
                         pass
             en_hilo(esconder)
+        estado["enlazar_movil"] = enlazar_movil
 
         def recargar_sin_mover():
             anterior = estado["rec"]
@@ -6318,6 +6319,11 @@ def main(page: ft.Page):
             if hay_muro():
                 ir(abrir_muro)
                 foto("6-muro", 5)
+            if nube.conectada():
+                ir(abrir_drive)
+                time.sleep(2)
+                estado["enlazar_movil"]()
+                foto("7-enlazar-movil", 3)
             estado["modo"] = "bienvenida"
             estado["actual"] = None
             estado["pila"].clear()

@@ -15,6 +15,13 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.6.2", [
+        "Kinora para Android: descarga el APK desde la página de la versión en GitHub. "
+        "Usa los datos de tu ordenador a través de tu Google Drive: tus votos y marcas del "
+        "móvil vuelven al ordenador, y él los pasa a FilmAffinity.",
+        "«Enlazar el móvil (QR)», en Copia en Google Drive: conecta Kinora del móvil a tu "
+        "Drive apuntando la cámara a un código, sin iniciar sesión en Google en el móvil.",
+    ]),
     ("1.6.1", [
         "«Actividad de tus amigos»: lo que van votando tus amigos de FilmAffinity, del más "
         "nuevo al más antiguo y agrupado por días (hoy, ayer, esta semana...), con su "

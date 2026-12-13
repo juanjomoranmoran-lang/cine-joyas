@@ -395,6 +395,9 @@ def main(page: ft.Page):
         valor = (campo.value or "").strip()
         if len(valor) < 2:
             resultados.controls = []
+        elif not estado["rec"]:
+            resultados.controls = [texto("Primero conecta tu Google Drive (en Yo) para traer "
+                                         "tus datos del ordenador.", 14, C["GRIS"])]
         else:
             with candado:
                 encontradas = estado["rec"].buscar(valor, 40)
