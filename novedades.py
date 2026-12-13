@@ -15,6 +15,20 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.7.0", [
+        "Android, mucho más completo: en Para ti eliges Películas, Documentales, Series o "
+        "Volver a ver (con «Retirar»), y filtras por Gratis, Lo puedo ver hoy, Joyas poco "
+        "conocidas y década.",
+        "Android: nueva sección «Mi cine» con Me interesan, tus listas (crear, añadir desde "
+        "la ficha, quitar, borrar), el Diario y los Retos.",
+        "Android: la ficha trae reparto y equipo, géneros, corrientes y temas, relacionadas, "
+        "su árbol, la saga y tus almas gemelas que la han visto; y se puede añadir a una lista.",
+        "Android: páginas de cada persona, corriente, maratón y alma gemela; Sugerencias con "
+        "Maratones y Corrientes para ti; el buscador encuentra también personas; y en Yo, "
+        "Mis plataformas.",
+        "Android: lo que cambias en el móvil (plataformas, retiradas, retos) ya no se pierde "
+        "al bajar una copia nueva del ordenador.",
+    ]),
     ("1.6.4", [
         "«Ver en VLC»: si una película está en tu Jellyfin (o en el de un amigo), su ficha "
         "tiene un botón que la abre en VLC con el archivo original y sus subtítulos, y "

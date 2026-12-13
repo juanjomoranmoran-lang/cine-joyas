@@ -2,10 +2,14 @@
 Kinora para el móvil (Android): la misma marca y las mismas recomendaciones que en el
 ordenador, hechas para el pulgar.
 
-  - Abajo, cinco secciones: Para ti, Sugerencias, Buscar, Diario y Yo.
+  - Abajo, cinco secciones: Para ti (películas, documentales, series y Volver a ver, con
+    filtros), Sugerencias, Buscar, Mi cine (Me interesan, listas, diario y retos) y Yo.
   - Tarjetas grandes; la ficha ocupa toda la pantalla, con los votos del 1 al 10 en una
-    fila para el pulgar, «Me interesa», tus amigos, dónde verla y «Te recordará a…».
-  - Sugerencias: «Hoy en Kinora» arriba, la actividad de tus amigos y filas deslizables.
+    fila para el pulgar, «Me interesa», listas, tus amigos, dónde verla, reparto y equipo,
+    corrientes, «Te recordará a…», relacionadas, su árbol y la saga.
+  - Páginas de persona, corriente, maratón y alma gemela, como en el ordenador.
+  - Sugerencias: «Hoy en Kinora» arriba, maratones, corrientes, la actividad de tus amigos
+    y filas deslizables.
 
 Los datos vienen del ordenador: el PC sube a tu Google Drive una copia de la base de datos
 (nube.py) y el móvil la baja; lo que votas o marcas aquí se apunta en el diario y se sube
@@ -77,8 +81,13 @@ POSTER = "https://image.tmdb.org/t/p/w500"
 SECCIONES = [("Para ti", ft.Icons.AUTO_AWESOME_OUTLINED, ft.Icons.AUTO_AWESOME),
              ("Sugerencias", ft.Icons.EXPLORE_OUTLINED, ft.Icons.EXPLORE),
              ("Buscar", ft.Icons.SEARCH, ft.Icons.SEARCH),
-             ("Diario", ft.Icons.BOOK_OUTLINED, ft.Icons.BOOK),
+             ("Mi cine", ft.Icons.BOOKMARKS_OUTLINED, ft.Icons.BOOKMARKS),
              ("Yo", ft.Icons.PERSON_OUTLINE, ft.Icons.PERSON)]
+TIPOS = [("peliculas", "Películas"), ("documentales", "Documentales"), ("series", "Series"),
+         ("volver", "Volver a ver")]
+VISTAS_MI_CINE = [("interesan", "Me interesan"), ("listas", "Mis listas"), ("diario", "Diario"),
+                  ("retos", "Retos")]
+CLASICOS = "clasicos"
 DIAS_SEMANA = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 POR_TANDA = 12
 
@@ -144,8 +153,18 @@ def main(page: ft.Page):
         except Exception:
             pass
 
-    estado = {"rec": None, "seccion": 0, "mas": [], "baraja": None}
+    estado = {"rec": None, "seccion": 0, "mas": [], "baraja": None, "tipo": "peliculas",
+              "mi_cine": "interesan", "orden_interesan": "fecha",
+              "filtros": {"gratis": False, "hoy": False, "joyas": False, "decada": None}}
     candado = threading.RLock()          # el recomendador no admite dos consultas a la vez
+
+    def ajuste_del_movil(clave):
+        """Cambiado aquí: que no lo pise la próxima copia del ordenador (movil_nube)."""
+        try:
+            import movil_nube
+            movil_nube.apuntar_ajuste(clave)
+        except Exception as error:
+            print("ajuste del móvil:", repr(error))
 
     def en_hilo(funcion, *args):
         threading.Thread(target=funcion, args=args, daemon=True).start()
@@ -184,38 +203,59 @@ def main(page: ft.Page):
         return ft.Container(contenido, bgcolor=C["PANEL"], border_radius=20,
                             border=ft.Border.all(1, C["LINEA"]), padding=relleno)
 
-    def tarjeta_grande(r):
-        """Para ti: póster grande a la izquierda, título, por qué y dónde verla."""
+    def tarjeta_grande(r, motivo=None, volver=False):
+        """Para ti: póster grande a la izquierda, título, por qué y dónde verla.
+        volver: en «Volver a ver», con tu nota y el botón «Retirar»."""
         rec = estado["rec"]
-        razones = r.get("razones") or []
+        razones = [motivo] if motivo else (r.get("razones") or [])
         donde = []
         try:
             donde = rec.en_mis_plataformas(r["id"]) or rec.gratis_en(r["id"])[0]
         except Exception:
             pass
+        directores = r.get("directores") or []
+        if isinstance(directores, str):
+            directores = [directores]
         filas = [texto(r["titulo"], 18, peso="semi", max_lines=2,
                        overflow=ft.TextOverflow.ELLIPSIS),
                  texto(" · ".join(str(x) for x in (r.get("anio"),
-                       ", ".join(r.get("directores") or [])[:40] or None) if x), 13, C["GRIS"])]
+                       ", ".join(directores)[:40] or None) if x), 13, C["GRIS"])]
         if razones:
-            filas.append(texto(razones[0], 13, C["TEXTO"], max_lines=3,
+            filas.append(texto(razones[0], 13, C["TEXTO"], max_lines=5 if volver else 3,
                                overflow=ft.TextOverflow.ELLIPSIS))
         pie = []
-        if r.get("nota_fa"):
+        if volver and r.get("tu_nota") is not None:
+            pie.append(caja_nota(r["tu_nota"], propia=True, tamano=13))
+        elif r.get("nota_fa"):
             pie.append(caja_nota(round(r["nota_fa"], 1), tamano=13))
         if donde:
             pie.append(ft.Container(texto("En " + donde[0], 12, C["ACENTO_TEXTO"], "medio"),
                                     padding=ft.Padding(8, 3, 8, 3), border_radius=8,
                                     bgcolor=C["TONO"]))
-        if pie:
-            filas.append(ft.Row(pie, spacing=8, wrap=True))
-        return ft.Container(
+        caja = ft.Container(
             bgcolor=C["PANEL"], border_radius=22, border=ft.Border.all(1, C["LINEA"]),
-            padding=10, on_click=lambda e, p=r["id"]: abrir_ficha(p),
-            content=ft.Row([poster(poster_grande(r.get("poster")), 120, 180, 16),
-                            ft.Column(filas, spacing=6, expand=True,
-                                      alignment=ft.MainAxisAlignment.CENTER)],
-                           spacing=14, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+            padding=10, on_click=lambda e, p=r["id"]: abrir_ficha(p))
+        if volver:
+            def retirar(e, p=r["id"]):
+                with candado:
+                    rec.retirar_de_volver(p)
+                ajuste_del_movil("volver_retiradas")
+                if caja in lista.controls:
+                    lista.controls.remove(caja)
+                aviso("Retirada: no volverá a salir en «Volver a ver». La puedes devolver "
+                      "desde abajo del todo.")
+                page.update()
+            pie.append(ft.Container(expand=True))
+            pie.append(ft.TextButton("Retirar", icon=ft.Icons.CLOSE, on_click=retirar,
+                                     style=ft.ButtonStyle(color=C["GRIS"])))
+        if pie:
+            filas.append(ft.Row(pie, spacing=8, wrap=not volver,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER))
+        caja.content = ft.Row([poster(poster_grande(r.get("poster")), 120, 180, 16),
+                               ft.Column(filas, spacing=6, expand=True,
+                                         alignment=ft.MainAxisAlignment.CENTER)],
+                              spacing=14, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        return caja
 
     def mini(r, pie=None):
         """Póster con título debajo, para las filas deslizables."""
@@ -235,6 +275,66 @@ def main(page: ft.Page):
             titulo_seccion(titulo, explicacion),
             ft.Row([mini(r, r.get("pie")) for r in pelis], spacing=12,
                    scroll=ft.ScrollMode.HIDDEN)], spacing=6)
+
+    def chips(opciones, actual, al_elegir):
+        """Fila deslizable de opciones, con la elegida en ámbar."""
+        piezas = []
+        for clave, nombre in opciones:
+            elegida = clave == actual
+            piezas.append(ft.Container(
+                texto(nombre, 13, C["SOBRE_ACENTO"] if elegida else C["TEXTO"], "medio"),
+                padding=ft.Padding(14, 8, 14, 8), border_radius=18,
+                bgcolor=C["ACENTO"] if elegida else C["PANEL_ALTO"],
+                on_click=None if elegida else (lambda e, c=clave: al_elegir(c))))
+        return ft.Row(piezas, spacing=8, scroll=ft.ScrollMode.HIDDEN)
+
+    def casilla(nombre, activa, al_pulsar, icono=None):
+        """Un filtro que se enciende y se apaga (Gratis, Lo puedo ver hoy...)."""
+        icono = ft.Icons.CHECK if activa else icono
+        return ft.Container(
+            ft.Row(([ft.Icon(icono, size=15, color=C["ACENTO_TEXTO"] if activa else C["GRIS"])]
+                    if icono else []) + [texto(nombre, 13, C["ACENTO_TEXTO"] if activa
+                                               else C["TEXTO"], "medio")],
+                   spacing=5, tight=True),
+            padding=ft.Padding(12, 6, 12, 6), border_radius=16,
+            bgcolor=C["TONO"] if activa else None,
+            border=ft.Border.all(1, C["ACENTO"] if activa else C["LINEA"]),
+            on_click=al_pulsar)
+
+    def etiqueta(nombre, al_pulsar, pie=None):
+        """Un nombre que se puede tocar: persona, género, corriente, alma gemela..."""
+        filas = [texto(nombre, 13, peso="medio", max_lines=1)]
+        if pie:
+            filas.append(texto(pie, 11, C["GRIS"], max_lines=1))
+        return ft.Container(ft.Column(filas, spacing=0, tight=True),
+                            padding=ft.Padding(12, 6, 12, 6), border_radius=14,
+                            bgcolor=C["PANEL_ALTO"], on_click=al_pulsar)
+
+    def nube_etiquetas(piezas):
+        return ft.Row(piezas, wrap=True, spacing=8, run_spacing=8)
+
+    def fila(r, derecha=None, pie=None):
+        """Película en una línea: póster pequeño, título, año y director, y tu nota."""
+        directores = r.get("directores") or ""
+        if isinstance(directores, list):
+            directores = ", ".join(directores)
+        pie = pie or r.get("pie") or " · ".join(str(x) for x in (r.get("anio"), directores)
+                                                if x)
+        return ft.Container(
+            padding=8, border_radius=16, bgcolor=C["PANEL"],
+            on_click=(lambda e, p=r["id"]: abrir_ficha(p)) if r.get("id") else None,
+            content=ft.Row([poster(r.get("poster"), 52, 78, 10),
+                            ft.Column([texto(r.get("titulo") or "", 15, peso="medio",
+                                             max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
+                                       texto(pie, 12, C["GRIS"], max_lines=2,
+                                             overflow=ft.TextOverflow.ELLIPSIS)],
+                                      spacing=3, expand=True),
+                            derecha if derecha is not None else
+                            caja_nota(r.get("tu_nota"), propia=True)],
+                           spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+    def explicacion(valor):
+        return texto(valor, 14, C["GRIS"])
 
     # ---------- la estructura: arriba la marca, en medio la lista, abajo las secciones ----------
 
@@ -315,17 +415,148 @@ def main(page: ft.Page):
         if estado["rec"] is None:
             pantalla_sin_datos()
             return
-        [para_ti, sugerencias_, buscar, diario_, yo][estado["seccion"]]()
+        [para_ti, sugerencias_, buscar, mi_cine, yo][estado["seccion"]]()
 
     # ---------- Para ti ----------
 
-    def para_ti():
+    def opciones_actuales():
+        op = opciones_vacias()
+        if estado["tipo"] in ("documentales", "series"):
+            op[estado["tipo"]] = True
+        f = estado["filtros"]
+        op["joyas"], op["gratis"], op["hoy"] = f["joyas"], f["gratis"], f["hoy"]
+        if f["decada"] == CLASICOS:
+            op["antes_de"] = 1970
+        elif f["decada"]:
+            op["decada"] = f["decada"]
+        return op
+
+    def elegir_tipo(tipo):
+        estado["tipo"] = tipo
+        para_ti()
+
+    def cambiar_filtro(clave, valor=None):
+        f = estado["filtros"]
+        f[clave] = (not f[clave]) if valor is None else valor
+        if clave == "gratis" and f["gratis"]:
+            f["hoy"] = False
+        if clave == "hoy" and f["hoy"]:
+            f["gratis"] = False
+        para_ti()
+
+    def elegir_decada():
         rec = estado["rec"]
         with candado:
-            recos = rec.recomendar(opciones_vacias(), cuantas=200)
-        cabeza = [titulo_seccion("Para ti", "Lo que mejor encaja contigo, con el porqué")]
+            decadas = [d for d in rec.decadas() if d]
+        actual = estado["filtros"]["decada"]
+
+        def elegir(valor):
+            page.pop_dialog()
+            cambiar_filtro("decada", valor)
+        opciones = [(None, "Todas"), (CLASICOS, "Clásicos (antes de 1970)")] + [
+            (d, f"Años {d}") for d in reversed(decadas)]
+        page.show_dialog(ft.AlertDialog(
+            title=texto("Década", 17, peso="semi"),
+            content=ft.Column([ft.ListTile(
+                title=texto(n, 15, C["ACENTO_TEXTO"] if v == actual else None),
+                on_click=lambda e, v=v: elegir(v)) for v, n in opciones],
+                tight=True, scroll=ft.ScrollMode.AUTO, height=420)))
+
+    def barra_filtros():
+        f = estado["filtros"]
+        decada = f["decada"]
+        nombre_decada = ("Clásicos" if decada == CLASICOS else
+                         f"Años {decada}" if decada else "Década")
+        piezas = [casilla("Gratis", f["gratis"], lambda e: cambiar_filtro("gratis"))]
+        try:
+            import donde_ver
+            if donde_ver.configuradas():
+                piezas.append(casilla("Lo puedo ver hoy", f["hoy"],
+                                      lambda e: cambiar_filtro("hoy")))
+        except Exception:
+            pass
+        if estado["tipo"] != "volver":
+            piezas.append(casilla("Joyas poco conocidas", f["joyas"],
+                                  lambda e: cambiar_filtro("joyas")))
+            piezas.append(casilla(nombre_decada, bool(decada), lambda e: elegir_decada(),
+                                  ft.Icons.EXPAND_MORE))
+        return ft.Row(piezas, spacing=8, scroll=ft.ScrollMode.HIDDEN)
+
+    def para_ti():
+        rec = estado["rec"]
+        cabeza = [titulo_seccion("Para ti", "Lo que mejor encaja contigo, con el porqué"),
+                  chips(TIPOS, estado["tipo"], elegir_tipo), barra_filtros()]
+        if estado["tipo"] == "volver":
+            return volver_(cabeza)
+        pintar(cabeza + [cargando()])
+        with candado:
+            recos = rec.recomendar(opciones_actuales(), cuantas=300)
+        if not recos:
+            cabeza.append(explicacion("Con estos filtros no me queda nada que proponerte. "
+                                      "Prueba a quitar alguno."))
         pintar(cabeza + [tarjeta_grande(r) for r in recos[:POR_TANDA]],
                recos[POR_TANDA:], tarjeta_grande)
+
+    def volver_(cabeza):
+        """Volver a ver: arriba una segunda oportunidad destacada; debajo, reencuentros con
+        segundas oportunidades intercaladas, distintos en cada visita."""
+        rec = estado["rec"]
+        pintar(cabeza + [cargando()])
+        with candado:
+            v = rec.volver_a_ver()
+        f = estado["filtros"]
+        if f["gratis"] or f["hoy"]:
+            vale = rec.es_gratis if f["gratis"] else rec.puedo_ver
+            v["lista"] = [x for x in v["lista"] if vale(x["id"])]
+            if v["destacada"] and not vale(v["destacada"]["id"]):
+                v["destacada"] = None
+        hacer = lambda x: tarjeta_grande(x, x.get("motivo"), volver=True)
+        piezas = list(cabeza)
+        d = v["destacada"]
+        if d:
+            piezas += [titulo_seccion("Esta no la disfrutaste demasiado...",
+                                      "Una segunda oportunidad"),
+                       hacer(d), titulo_seccion("Más para volver a ver",
+                                                "Cambian cada vez que entras")]
+        if not d and not v["lista"]:
+            piezas.append(explicacion("Aún no hay nada que proponerte volver a ver."))
+        resto = list(v["lista"])
+        if v.get("retiradas"):
+            # El enlace a las retiradas va al final de todo (tras la última tanda)
+            resto.append({"_retiradas": v["retiradas"]})
+        pintar(piezas + [hacer(x) for x in resto[:POR_TANDA] if "_retiradas" not in x] +
+               [boton_retiradas(x["_retiradas"]) for x in resto[:POR_TANDA]
+                if "_retiradas" in x], resto[POR_TANDA:],
+               lambda x: boton_retiradas(x["_retiradas"]) if "_retiradas" in x else hacer(x))
+
+    def boton_retiradas(n):
+        return ft.TextButton(f"Ver las que retiraste ({n})", icon=ft.Icons.RESTORE,
+                             style=ft.ButtonStyle(color=C["ACENTO_TEXTO"]),
+                             on_click=lambda e: abrir_retiradas())
+
+    def abrir_retiradas():
+        rec = estado["rec"]
+        cuerpo = ft.ListView(expand=True, spacing=10, padding=ft.Padding(16, 6, 16, 30))
+
+        def pintar_retiradas():
+            with candado:
+                retiradas = rec.volver_retiradas()
+            cuerpo.controls = [explicacion("Estas no saldrán en «Volver a ver». Toca "
+                                           "«Devolver» para que vuelvan a proponerse.")] + [
+                fila(r, ft.TextButton("Devolver", style=ft.ButtonStyle(color=C["ACENTO_TEXTO"]),
+                                      on_click=lambda e, p=r["id"]: devolver(p)))
+                for r in retiradas] + ([] if retiradas else
+                                       [explicacion("No has retirado ninguna.")])
+            page.update()
+
+        def devolver(pid):
+            with candado:
+                rec.devolver_a_volver(pid)
+            ajuste_del_movil("volver_retiradas")
+            aviso("Devuelta a «Volver a ver».")
+            pintar_retiradas()
+        vista_detalle("/retiradas", "Retiradas de Volver a ver", cuerpo)
+        pintar_retiradas()
 
     # ---------- Sugerencias ----------
 
@@ -397,6 +628,8 @@ def main(page: ft.Page):
                              for p, _, q in amigos.les_gusta(rec, 14)]
             except Exception:
                 de_amigos = []
+            piezas.append(bloque_maratones())
+            piezas.append(bloque_corrientes())
             piezas.append(fila_deslizable("Gratis y para ti", "Sin pagar: RTVE Play, "
                                           "3Cat, Plex...", gratis))
             piezas.append(fila_deslizable("Lo que más gusta a tus amigos",
@@ -405,8 +638,60 @@ def main(page: ft.Page):
             tanda = baraja.tanda(8)
         for e in tanda:
             piezas.append(fila_deslizable(e["titulo"], e.get("explicacion"), e["peliculas"]))
+        piezas.append(ft.Row([
+            ft.OutlinedButton("Tus almas gemelas", icon=ft.Icons.FAVORITE_BORDER,
+                              on_click=lambda e: abrir_almas()),
+            ft.OutlinedButton("Otras sugerencias", icon=ft.Icons.REFRESH,
+                              on_click=lambda e: sugerencias_())], wrap=True, spacing=10))
         if estado["seccion"] == 1:
             pintar(piezas)
+
+    def tarjeta_maraton(m):
+        vistas, n = m["vistas"], len(m["peliculas"])
+        progreso = ("Completada" if vistas == n else f"Llevas {vistas} de {n}" if vistas
+                    else f"{n} películas sin ver")
+        return ft.Container(
+            width=286, bgcolor=C["PANEL"], border_radius=20, border=ft.Border.all(1, C["LINEA"]),
+            padding=12, on_click=lambda e, i=m["id"]: abrir_maraton(i),
+            content=ft.Column([
+                texto(m["nombre"], 15, C["ACENTO_TEXTO"], "semi", max_lines=1,
+                      overflow=ft.TextOverflow.ELLIPSIS),
+                texto(m.get("porque") or "", 12, C["GRIS"], max_lines=2, height=32,
+                      overflow=ft.TextOverflow.ELLIPSIS),
+                ft.Row([ft.Container(poster(f.get("poster"), 48, 72, 8),
+                                     opacity=0.4 if f["vista"] else 1)
+                        for f in m["peliculas"]], spacing=6),
+                texto(progreso, 12, C["GRIS"])], spacing=8))
+
+    def bloque_maratones():
+        import universos
+        try:
+            maratones = universos.maratones_para_ti(estado["rec"], 6)
+        except Exception as error:
+            print("maratones:", repr(error))
+            return None
+        if not maratones:
+            return None
+        return ft.Column([titulo_seccion("Maratones para ti",
+                                         "Cinco películas sin ver para ir viendo seguidas"),
+                          ft.Row([tarjeta_maraton(m) for m in maratones], spacing=12,
+                                 scroll=ft.ScrollMode.HIDDEN)], spacing=6)
+
+    def bloque_corrientes():
+        import universos
+        try:
+            corrientes = universos.corrientes_para_ti(estado["rec"], 12)
+        except Exception as error:
+            print("corrientes:", repr(error))
+            return None
+        if not corrientes:
+            return None
+        return ft.Column([
+            titulo_seccion("Corrientes para ti", "Géneros, temas y movimientos que te van"),
+            ft.Row([etiqueta(c["nombre"], lambda e, i=c["id"], n=c["nombre"]:
+                             abrir_etiqueta(i, n), f"Te faltan {c['faltan']}"
+                             if c.get("faltan") else None) for c in corrientes],
+                   spacing=8, scroll=ft.ScrollMode.HIDDEN)], spacing=6)
 
     # ---------- Buscar ----------
 
@@ -440,7 +725,17 @@ def main(page: ft.Page):
                 encontradas = estado["rec"].buscar(valor, 40)
                 filas = [estado["rec"]._fila(x["id"] if isinstance(x, dict) else x)
                          for x in encontradas]
-            resultados.controls = ([fila_resultado(r) for r in filas] or
+                try:
+                    personas = estado["rec"].buscar_personas(valor, 8)
+                except Exception:
+                    personas = []
+            controles = []
+            if personas:
+                controles.append(nube_etiquetas([
+                    etiqueta(x["nombre"], lambda e, i=x["id"]: abrir_persona(i),
+                             f"{x['rol']} · {x['peliculas']} películas") for x in personas]))
+            controles += [fila_resultado(r) for r in filas]
+            resultados.controls = (controles or
                                    [texto("No encuentro nada con eso.", 14, C["GRIS"])])
         page.update()
     campo.on_submit = al_buscar
@@ -449,9 +744,222 @@ def main(page: ft.Page):
     def buscar():
         pintar([titulo_seccion("Buscar"), campo, resultados])
 
-    # ---------- Diario ----------
+    # ---------- Mi cine: Me interesan, listas, diario y retos ----------
 
-    def diario_():
+    def mi_cine():
+        cabeza = [titulo_seccion("Mi cine"),
+                  chips(VISTAS_MI_CINE, estado["mi_cine"], elegir_mi_cine)]
+        {"interesan": me_interesan_, "listas": mis_listas, "diario": diario_,
+         "retos": retos_}[estado["mi_cine"]](cabeza)
+
+    def elegir_mi_cine(vista):
+        estado["mi_cine"] = vista
+        mi_cine()
+
+    def me_interesan_(cabeza):
+        rec = estado["rec"]
+        orden = estado["orden_interesan"]
+        with candado:
+            pelis = rec.me_interesan(orden)
+        if not pelis:
+            pintar(cabeza + [explicacion(
+                "Aún está vacía. Toca «Me interesa» en cualquier ficha y la película vendrá "
+                "aquí. Al votarla, sale de la lista sola.")])
+            return
+
+        def cambiar(nuevo):
+            estado["orden_interesan"] = nuevo
+            mi_cine()
+        cabeza.append(texto(f"{len(pelis)} películas que quieres ver pronto"
+                            if len(pelis) != 1 else "1 película que quieres ver pronto",
+                            13, C["GRIS"]))
+        cabeza.append(chips([("fecha", "Las últimas que añadí"),
+                             ("gustos", "Las que más me van a gustar")], orden, cambiar))
+
+        def hacer(r):
+            partes = [f"Añadida el {fecha_larga(r['añadida'])}" if r.get("añadida") else None]
+            partes += (r.get("razones") or [])[:1]
+            return tarjeta_grande(r, " · ".join(x for x in partes if x))
+        pintar(cabeza + [hacer(r) for r in pelis[:POR_TANDA]], pelis[POR_TANDA:], hacer)
+
+    def mis_listas(cabeza):
+        import listas
+        rec = estado["rec"]
+        todas = listas.todas()
+        piezas = list(cabeza)
+        piezas.append(explicacion("Tus listas: «Para ver con mis padres», «Lo mejor del "
+                                  "giallo»..."))
+        piezas.append(ft.Row([ft.FilledButton("Nueva lista", icon=ft.Icons.ADD,
+                                              on_click=lambda e: nueva_lista())]))
+        for l in todas:
+            vistas, total, media = listas.progreso(l, rec.votos)
+            pie = (f"{total} películas" if total != 1 else "1 película")
+            if vistas:
+                pie += f" · has visto {vistas}"
+            portada = next((rec.poster(p) for p in l["ids"] if rec.poster(p)), None)
+            piezas.append(ft.Container(
+                padding=8, border_radius=16, bgcolor=C["PANEL"],
+                on_click=lambda e, i=l["id"]: abrir_lista(i),
+                content=ft.Row([poster(portada, 52, 78, 10),
+                                ft.Column([texto(l["nombre"], 15, peso="medio"),
+                                           texto(pie, 12, C["GRIS"])], spacing=3,
+                                          expand=True),
+                                ft.Icon(ft.Icons.CHEVRON_RIGHT, color=C["GRIS"])],
+                               spacing=12)))
+        pintar(piezas)
+
+    def nueva_lista(al_crear=None):
+        import listas
+        nombre = ft.TextField(hint_text="Nombre de la lista", autofocus=True, text_size=15)
+
+        def crear(e=None):
+            if not (nombre.value or "").strip():
+                return
+            lid = listas.crear(nombre.value.strip())
+            page.pop_dialog()
+            if al_crear:
+                al_crear(lid)
+            else:
+                mi_cine()
+        nombre.on_submit = crear
+        page.show_dialog(ft.AlertDialog(
+            title=texto("Nueva lista", 17, peso="semi"), content=nombre,
+            actions=[ft.TextButton("Cancelar", on_click=lambda e: page.pop_dialog()),
+                     ft.FilledButton("Crear", on_click=crear)]))
+
+    def abrir_lista(lid):
+        import listas
+        rec = estado["rec"]
+        cuerpo = ft.ListView(expand=True, spacing=10, padding=ft.Padding(16, 6, 16, 30))
+
+        def pintar_lista():
+            l = listas.una(lid)
+            if not l:
+                cerrar_vista()
+                return
+            with candado:
+                filas = [rec._fila(p) for p in l["ids"]]
+            vistas, total, media = listas.progreso(l, rec.votos)
+            resumen = f"{total} películas" if total != 1 else "1 película"
+            if vistas:
+                resumen += f" · has visto {vistas}"
+                if media:
+                    resumen += f" · tu media {nota_corta(round(media, 1))}"
+            cuerpo.controls = [texto(resumen, 13, C["GRIS"])]
+            if l.get("descripcion"):
+                cuerpo.controls.append(explicacion(l["descripcion"]))
+            if not filas:
+                cuerpo.controls.append(explicacion("Vacía. En la ficha de una película, "
+                                                   "«Añadir a una lista»."))
+            for r in filas:
+                derecha = ft.Row([caja_nota(r.get("tu_nota"), propia=True),
+                                  ft.IconButton(ft.Icons.CLOSE, icon_color=C["GRIS"],
+                                                icon_size=18, tooltip="Quitar de la lista",
+                                                on_click=lambda e, p=r["id"]: quitar(p))],
+                                 spacing=0, tight=True)
+                cuerpo.controls.append(fila(r, derecha))
+            cuerpo.controls.append(ft.TextButton(
+                "Borrar la lista", icon=ft.Icons.DELETE_OUTLINE,
+                style=ft.ButtonStyle(color=C["GRIS"]), on_click=lambda e: borrar()))
+            page.update()
+
+        def quitar(pid):
+            listas.quitar(lid, pid)
+            pintar_lista()
+
+        def borrar():
+            def si(e):
+                page.pop_dialog()
+                listas.borrar(lid)
+                cerrar_vista()
+                mi_cine()
+            page.show_dialog(ft.AlertDialog(
+                title=texto("¿Borrar la lista?", 17, peso="semi"),
+                content=texto("Las películas no se tocan: solo desaparece la lista.", 14,
+                              C["GRIS"]),
+                actions=[ft.TextButton("Cancelar", on_click=lambda e: page.pop_dialog()),
+                         ft.FilledButton("Borrar", on_click=si)]))
+        l = listas.una(lid)
+        vista_detalle(f"/lista/{lid}", l["nombre"] if l else "Lista", cuerpo)
+        pintar_lista()
+
+    def elegir_listas(pid):
+        """Desde la ficha: casillas con tus listas (y crear una nueva)."""
+        import listas
+        ya = set(listas.listas_de(pid))
+        todas = listas.todas()
+
+        def cambiar(lid, si):
+            (listas.anadir if si else listas.quitar)(lid, pid)
+
+        def creada(lid):
+            listas.anadir(lid, pid)
+            aviso("Lista creada, con esta película dentro.")
+        casillas = [ft.Checkbox(label=l["nombre"], value=l["id"] in ya,
+                                on_change=lambda e, i=l["id"]: cambiar(i, bool(e.control.value)))
+                    for l in todas]
+        page.show_dialog(ft.AlertDialog(
+            title=texto("Añadir a una lista", 17, peso="semi"),
+            content=ft.Column(casillas or [texto("Aún no tienes listas.", 14, C["GRIS"])],
+                              tight=True, scroll=ft.ScrollMode.AUTO),
+            actions=[ft.TextButton("Nueva lista", icon=ft.Icons.ADD,
+                                   on_click=lambda e: (page.pop_dialog(),
+                                                       nueva_lista(creada))),
+                     ft.FilledButton("Hecho", on_click=lambda e: page.pop_dialog())]))
+
+    def retos_(cabeza):
+        import retos
+        rec = estado["rec"]
+        piezas = list(cabeza)
+        with candado:
+            try:
+                retos.comprobar(rec)
+            except Exception:
+                pass
+            mios = retos.mis_retos(rec)
+            guardados = retos.guardados()
+            disponibles = retos.disponibles(rec)
+            propuestas = {r["id"]: ([] if r["completado"] else
+                                    [rec._fila(p) for p in
+                                     retos.propuestas(rec, r["id"], guardados[r["id"]], 10)])
+                          for r in mios}
+        for r in mios:
+            hecho = r["completado"]
+            contenido = [texto(r["titulo"], 16, peso="semi"),
+                         ft.ProgressBar(value=min(1, r["cuenta"] / max(1, r["objetivo"])),
+                                        color=C["VERDE"] if hecho else C["ACENTO"],
+                                        bgcolor=C["PANEL_ALTO"], height=6, border_radius=3),
+                         texto("Completado" if hecho else f"{r['cuenta']} de {r['objetivo']}",
+                               13, C["VERDE"] if hecho else C["GRIS"])]
+            if r.get("detalle"):
+                contenido.append(texto(r["detalle"], 13, C["GRIS"]))
+            caja = panel(ft.Column(contenido, spacing=8))
+            piezas.append(caja)
+            if propuestas.get(r["id"]):
+                piezas.append(fila_deslizable("Para avanzar", None, propuestas[r["id"]]))
+            piezas.append(ft.TextButton("Abandonar el reto", style=ft.ButtonStyle(
+                color=C["GRIS"]), on_click=lambda e, i=r["id"]: (
+                    retos.abandonar(i), ajuste_del_movil(retos.CLAVE), mi_cine())))
+        if not mios:
+            piezas.append(explicacion("Aún no has aceptado ningún reto."))
+        if disponibles:
+            piezas.append(titulo_seccion("Retos que puedes aceptar"))
+
+            def aceptar(rid, params):
+                with candado:
+                    retos.aceptar(rec, rid, params)
+                ajuste_del_movil(retos.CLAVE)
+                aviso("Reto aceptado. ¡A por él!")
+                mi_cine()
+            for rid, nombre, explica, params in disponibles:
+                piezas.append(panel(ft.Column([
+                    texto(nombre, 15, peso="semi"), texto(explica, 13, C["GRIS"]),
+                    ft.FilledButton("Aceptar", icon=ft.Icons.FLAG,
+                                    on_click=lambda e, i=rid, p=params: aceptar(i, p))],
+                    spacing=6)))
+        pintar(piezas)
+
+    def diario_(cabeza_mi_cine):
         import mi_diario
         rec = estado["rec"]
         with candado:
@@ -463,7 +971,7 @@ def main(page: ft.Page):
                 if anteriores:
                     periodo = anteriores[0][0]
                     res = d.resumen(periodo)
-        cabeza = [titulo_seccion("Diario", "Lo que has visto, según tus votos")]
+        cabeza = list(cabeza_mi_cine)
         if res.get("total"):
             datos = [("Películas", res.get("peliculas", 0)), ("Tu media",
                      nota_corta(round(res["media"], 1)))]
@@ -511,6 +1019,7 @@ def main(page: ft.Page):
             controles.append(panel_jellyfin())
         except Exception as error:
             print("panel jellyfin:", repr(error))
+        controles.append(panel_plataformas())
         controles.append(panel(ft.Column([
             texto("Aspecto", 16, peso="semi"),
             ft.SegmentedButton(
@@ -524,6 +1033,36 @@ def main(page: ft.Page):
                                "Dónde verla: JustWatch, a través de TMDB. No afiliado a "
                                "FilmAffinity.", 11, C["GRIS"]))
         pintar(controles)
+
+    def panel_plataformas():
+        import donde_ver
+        elegidas = donde_ver.mis_plataformas()
+        nota = texto("", 13, C["GRIS"])
+
+        def contar():
+            n = len(elegidas)
+            nota.value = ("Marca las que tienes: el filtro «Lo puedo ver hoy» enseña solo lo "
+                          "que está en ellas." if not n else
+                          f"{n} marcada{'s' if n != 1 else ''}. En Para ti, «Lo puedo ver hoy» "
+                          "enseña solo lo que está en ellas.")
+
+        def cambiar(nombre, si):
+            (elegidas.add if si else elegidas.discard)(nombre)
+            donde_ver.guardar_mis_plataformas(elegidas)
+            ajuste_del_movil(donde_ver.CLAVE_MIS)
+            if estado["rec"]:
+                with candado:
+                    estado["rec"].recargar_plataformas()
+            contar()
+            page.update()
+        contar()
+        casillas = [ft.Container(width=150, content=ft.Checkbox(
+            label=nombre, value=nombre in elegidas, label_style=ft.TextStyle(size=13),
+            on_change=lambda e, n=nombre: cambiar(n, bool(e.control.value))))
+            for nombre, _ in donde_ver.PLATAFORMAS]
+        return panel(ft.Column([texto("Mis plataformas", 16, peso="semi"), nota,
+                                ft.Row(casillas, wrap=True, spacing=0, run_spacing=0)],
+                               spacing=8))
 
     def cambiar_tema(e):
         valor = list(e.control.selected)[0] if e.control.selected else "oscuro"
@@ -711,7 +1250,9 @@ def main(page: ft.Page):
             if f.get("sinopsis"):
                 piezas.append(texto(f["sinopsis"], 14, max_lines=12,
                                     overflow=ft.TextOverflow.ELLIPSIS))
-            piezas += [x for x in (bloque_donde(), bloque_amigos(), bloque_recuerda()) if x]
+            piezas += [x for x in (bloque_donde(), bloque_amigos(), bloque_personas(),
+                                   bloque_etiquetas(), bloque_recuerda(), bloque_relacionadas(),
+                                   bloque_arbol(), bloque_saga(), bloque_almas()) if x]
             cuerpo.controls = piezas
             page.update()
 
@@ -762,7 +1303,10 @@ def main(page: ft.Page):
                                 on_click=lambda e: marcar(None if interesa else "interesa")),
                 ft.TextButton("Vista, sin nota" if marca != "vista" else "Quitar «vista»",
                               style=ft.ButtonStyle(color=C["ACENTO_TEXTO"]),
-                              on_click=lambda e: marcar(None if marca == "vista" else "vista"))],
+                              on_click=lambda e: marcar(None if marca == "vista" else "vista")),
+                ft.TextButton("Añadir a una lista", icon=ft.Icons.PLAYLIST_ADD,
+                              style=ft.ButtonStyle(color=C["ACENTO_TEXTO"]),
+                              on_click=lambda e: elegir_listas(pid))],
                 spacing=8, wrap=True)
 
         def marcar(marca):
@@ -843,6 +1387,75 @@ def main(page: ft.Page):
                 page.update()
             except Exception:
                 pass
+        def bloque_personas():
+            personas = f.get("personas") or {}
+            if not personas:
+                return None
+            filas = [texto("Reparto y equipo", 15, peso="semi")]
+            for rol, gente in personas.items():
+                filas.append(texto(rol, 12, C["GRIS"]))
+                filas.append(ft.Row([etiqueta(x["nombre"], lambda e, i=x["id"]: abrir_persona(i),
+                                              x.get("personaje"))
+                                     for x in gente[:12]], spacing=8,
+                                    scroll=ft.ScrollMode.HIDDEN))
+            return panel(ft.Column(filas, spacing=6))
+
+        def bloque_etiquetas():
+            todas = [(x, "Género") for x in f.get("generos") or []] + \
+                    [(x, "Corriente") for x in (f.get("temas") or []) + (f.get("grupos") or [])] + \
+                    [(x, "Palabra clave") for x in f.get("palabras") or []]
+            if not todas:
+                return None
+            return panel(ft.Column([
+                texto("Géneros, corrientes y temas", 15, peso="semi"),
+                nube_etiquetas([etiqueta(x["nombre"], lambda e, i=x["id"], n=x["nombre"]:
+                                         abrir_etiqueta(i, n)) for x, _ in todas])],
+                spacing=10))
+
+        def bloque_relacionadas():
+            try:
+                with candado:
+                    filas = rec.relacionadas(pid, 12)
+            except Exception as error:
+                print("relacionadas:", repr(error))
+                return None
+            return fila_deslizable("Relacionadas que probablemente te gusten", None,
+                                   [dict(r, pie=r.get("motivo") or r.get("pie")) for r in filas])
+
+        def bloque_arbol():
+            import genealogia
+            try:
+                with candado:
+                    cerca = genealogia.cercanos(rec, pid, 6)
+            except Exception as error:
+                print("árbol:", repr(error))
+                return None
+            planas = []
+            for lado in ("antes", "despues"):
+                for generacion in cerca.get(lado) or []:
+                    for x in (generacion if isinstance(generacion, list) else [generacion]):
+                        planas.append(dict(x, pie=("Antes · " if lado == "antes" else
+                                                   "Después · ") + (x.get("porque") or "")))
+            return fila_deslizable("Su árbol", "Las que la inspiraron y las que vinieron "
+                                   "después", planas[:16])
+
+        def bloque_saga():
+            saga = f.get("saga")
+            if not saga:
+                return None
+            partes = [dict(x, pie=str(x.get("anio") or "")) for x in saga["partes"]
+                      if x.get("id") and not x.get("actual")]
+            return fila_deslizable(saga["nombre"], "La saga entera, en orden", partes)
+
+        def bloque_almas():
+            almas = f.get("almas") or []
+            if not almas:
+                return None
+            return panel(ft.Column([
+                texto(f"Tus almas gemelas que la han visto ({len(almas)})", 15, peso="semi"),
+                nube_etiquetas([etiqueta(a["nombre"], lambda e, u=a["id"]: abrir_alma(u),
+                                         f"Le dio un {a['nota']}") for a in almas[:16]])],
+                spacing=10))
 
         vista_detalle(f"/ficha/{pid}", f["titulo"] or "", cuerpo)
         en_hilo(buscar_en_jellyfin)
@@ -984,6 +1597,191 @@ def main(page: ft.Page):
             lista, url, usuario, clave,
             ft.FilledButton("Conectar", icon=ft.Icons.LINK, on_click=conectar_jf),
             aviso_jf], spacing=10))
+    # ---------- páginas: persona, corriente, maratón, almas gemelas ----------
+
+    def pagina(ruta, titulo, construir):
+        """Abre una pantalla con «Un momento...» y la rellena con lo que dé construir()."""
+        cuerpo = ft.ListView(expand=True, spacing=14, padding=ft.Padding(16, 6, 16, 30))
+        vista_detalle(ruta, titulo, cuerpo)
+        cuerpo.controls = [cargando()]
+        page.update()
+        try:
+            with candado:
+                cuerpo.controls = [c for c in construir() if c is not None]
+        except Exception as error:
+            print("página", ruta, repr(error))
+            cuerpo.controls = [explicacion("No he podido abrir esta página.")]
+        page.update()
+        return cuerpo
+
+    def resumen_vistas(g):
+        partes = [f"{g['total']} películas" if g.get("total") else None]
+        if g.get("vistas"):
+            partes.append(f"has visto {len(g['vistas'])}")
+        if g.get("tu_media"):
+            partes.append(f"tu media {nota_corta(round(g['tu_media'], 1))}")
+        return " · ".join(x for x in partes if x)
+
+    def lista_y_vistas(g, titulo_rec="Te faltan, de más a menos para ti"):
+        piezas = []
+        if g.get("recomendadas"):
+            piezas.append(titulo_seccion(titulo_rec))
+            piezas += [fila(r, caja_nota(round(r["nota_fa"], 1)) if r.get("nota_fa") else None,
+                            (r.get("razones") or [None])[0])
+                       for r in g["recomendadas"][:25]]
+        if g.get("vistas"):
+            piezas.append(fila_deslizable("Las que has visto", "De tu mejor nota a la peor",
+                                          [dict(v, pie=f"Le diste un {nota_corta(v['tu_nota'])}"
+                                                if v.get("tu_nota") is not None else None)
+                                           for v in g["vistas"][:30]]))
+        return piezas
+
+    def abrir_persona(persona):
+        rec = estado["rec"]
+        with candado:
+            fila_p = rec.bd.execute("SELECT nombre FROM personas WHERE id = ?",
+                                    (persona,)).fetchone()
+
+        def construir():
+            g = rec.pagina_persona(persona)
+            roles = " · ".join(f"{rol} ({n})" for rol, n in g["roles"])
+            cabeza = ft.Row([
+                ft.Container(ft.Image(src=g["foto"], width=86, height=86, fit=ft.BoxFit.COVER,
+                                      error_content=ft.Icon(ft.Icons.PERSON, color=C["GRIS"]))
+                             if g.get("foto") else ft.Icon(ft.Icons.PERSON, size=40,
+                                                           color=C["GRIS"]),
+                             width=86, height=86, border_radius=43, bgcolor=C["HUECO"],
+                             clip_behavior=ft.ClipBehavior.HARD_EDGE,
+                             alignment=ft.Alignment(0, 0)),
+                ft.Column([texto(g["nombre"], 20, peso="semi"), texto(roles, 13, C["GRIS"]),
+                           texto(resumen_vistas(g), 13, C["GRIS"])], spacing=4, expand=True)],
+                spacing=14)
+            return [cabeza] + lista_y_vistas(g)
+        pagina(f"/persona/{persona}", fila_p[0] if fila_p else "Persona", construir)
+
+    def abrir_etiqueta(eid, nombre=None):
+        rec = estado["rec"]
+
+        def construir():
+            import universos
+            g = rec.pagina_etiqueta(eid, nombre)
+            piezas = [texto(g["nombre"], 22, peso="semi"),
+                      texto(" · ".join(x for x in (g.get("tipo"), resumen_vistas(g)) if x), 13,
+                            C["GRIS"])]
+            try:
+                m = universos.maraton(rec, eid)
+            except Exception:
+                m = None
+            if m:
+                piezas.append(titulo_seccion(f"Maratón de {g['nombre']}"))
+                piezas.append(tarjeta_maraton(m))
+            if g.get("vecinas"):
+                piezas.append(titulo_seccion("Corrientes vecinas",
+                                             "Las que más películas comparten con esta"))
+                piezas.append(nube_etiquetas([
+                    etiqueta(v["nombre"], lambda e, i=v["id"], n=v["nombre"]:
+                             abrir_etiqueta(i, n)) for v in g["vecinas"]]))
+            if g.get("puentes"):
+                piezas.append(fila_deslizable("Puentes", "Películas que unen esta corriente "
+                                              "con sus vecinas", g["puentes"]))
+            if g.get("nombres_clave"):
+                claves = [x for x in g["nombres_clave"] if isinstance(x, dict) and x.get("id")]
+                if claves:
+                    piezas.append(titulo_seccion("Nombres clave"))
+                    piezas.append(nube_etiquetas([
+                        etiqueta(x["nombre"], lambda e, i=x["id"]: abrir_persona(i),
+                                 x.get("pie")) for x in claves]))
+            return piezas + lista_y_vistas(g)
+        pagina(f"/etiqueta/{eid}", nombre or "Corriente", construir)
+
+    def abrir_maraton(eid):
+        rec = estado["rec"]
+        cuerpo = None
+
+        def construir(**cambios):
+            import universos
+            m = universos.maraton(rec, eid, **cambios)
+            if not m:
+                return [explicacion("Aún no conozco bastantes películas sin ver de aquí para "
+                                    "montarte una maratón.")]
+            vistas, n = m["vistas"], len(m["peliculas"])
+            piezas = [texto(m["nombre"], 22, peso="semi"),
+                      texto(m.get("porque") or "", 14, C["GRIS"]),
+                      texto(("Completada: has visto las cinco." if vistas == n else
+                             f"Llevas {vistas} de {n}." if vistas else f"{n} películas sin ver.")
+                            + " " + ("De la más conocida, la puerta de entrada, a la más rara."
+                                     if m.get("orden") == "entrada" else
+                                     "Por orden cronológico."), 13, C["GRIS"])]
+            for f in m["peliculas"]:
+                numero = ft.Container(texto(str(f.get("numero") or ""), 15,
+                                            C["SOBRE_ACENTO"] if f["vista"] else C["TEXTO"],
+                                            "semi"),
+                                      width=30, height=30, border_radius=15,
+                                      alignment=ft.Alignment(0, 0),
+                                      bgcolor=C["ACENTO"] if f["vista"] else C["PANEL_ALTO"])
+                piezas.append(fila(dict(f, pie=None), caja_nota(f.get("tu_nota"), propia=True)
+                                   if f.get("tu_nota") is not None else numero))
+            otro = "cronologico" if m.get("orden") == "entrada" else "entrada"
+            piezas.append(ft.Row([
+                ft.OutlinedButton("Otra maratón", icon=ft.Icons.REFRESH,
+                                  on_click=lambda e: rehacer(nueva=True)),
+                ft.TextButton("Por orden cronológico" if otro == "cronologico" else
+                              "De la más conocida a la más rara",
+                              style=ft.ButtonStyle(color=C["ACENTO_TEXTO"]),
+                              on_click=lambda e: rehacer(orden=otro))], wrap=True, spacing=8))
+            return piezas
+
+        def rehacer(**cambios):
+            with candado:
+                cuerpo.controls = construir(**cambios)
+            page.update()
+        cuerpo = pagina(f"/maraton/{eid}", "Maratón", construir)
+
+    def abrir_almas():
+        rec = estado["rec"]
+
+        def construir():
+            almas = rec.lista_almas()
+            piezas = [explicacion("Usuarios de FilmAffinity que votan como tú: de sus "
+                                  "favoritas salen muchas de tus recomendaciones.")]
+            for a in almas[:60]:
+                afinidad = a.get("afinidad")
+                pie = f"{a['comunes']} películas en común"
+                if a.get("tu_media"):
+                    pie += f" · tu media en ellas {nota_corta(round(a['tu_media'], 1))}"
+                piezas.append(ft.Container(
+                    padding=12, border_radius=16, bgcolor=C["PANEL"],
+                    on_click=lambda e, u=a["id"]: abrir_alma(u),
+                    content=ft.Row([
+                        ft.Icon(ft.Icons.FAVORITE_BORDER, color=C["ACENTO_TEXTO"]),
+                        ft.Column([texto(a["nombre"], 15, peso="medio"),
+                                   texto(pie, 12, C["GRIS"])], spacing=2, expand=True),
+                        texto(f"{round(afinidad * 100)} %" if afinidad is not None else "", 13,
+                              C["ACENTO_TEXTO"], "semi")], spacing=12)))
+            return piezas
+        pagina("/almas", "Tus almas gemelas", construir)
+
+    def abrir_alma(uid):
+        rec = estado["rec"]
+
+        def construir():
+            g = rec.pagina_alma(uid)
+            pie = f"{g['comunes']} películas en común · {g['favoritas']} favoritas suyas"
+            piezas = [texto(g["nombre"], 22, peso="semi"), texto(pie, 13, C["GRIS"])]
+            if g.get("recomendadas"):
+                piezas.append(titulo_seccion("Sus favoritas que no has visto",
+                                             "De más a menos para ti"))
+                piezas += [fila(r, caja_nota(round(r["nota_fa"], 1)) if r.get("nota_fa")
+                                else None, (r.get("razones") or [None])[0])
+                           for r in g["recomendadas"][:25]]
+            for clave, titulo in (("coincidencias", "En lo que coincidís"),
+                                  ("discrepancias", "En lo que no")):
+                if g.get(clave):
+                    piezas.append(fila_deslizable(titulo, None, [
+                        dict(r, pie=f"Tú {nota_corta(r['tu_nota'])} · él o ella {r['su_nota']}"
+                             if r.get("tu_nota") is not None else None) for r in g[clave]]))
+            return piezas
+        pagina(f"/alma/{uid}", "Alma gemela", construir)
 
     def sincronizar_en_silencio():
         """Tras votar o marcar, sube los cambios (si hay Drive conectado) sin molestar."""
@@ -1159,7 +1957,7 @@ def recorrido_capturas(page, estado, barra, mostrar, abrir_ficha, abrir_muro, ce
 
     try:
         foto("1-para-ti", 6)
-        for i, nombre in ((1, "2-sugerencias"), (2, "3-buscar"), (3, "4-diario"), (4, "5-yo")):
+        for i, nombre in ((1, "2-sugerencias"), (2, "3-buscar"), (3, "4-mi-cine"), (4, "5-yo")):
             barra.selected_index = estado["seccion"] = i
             mostrar()
             if nombre == "3-buscar":
