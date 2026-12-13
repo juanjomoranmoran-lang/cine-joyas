@@ -16,6 +16,9 @@ CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se 
 
 NOVEDADES = [
     ("1.6.3", [
+        "Android: «Conectar con Google» ya abre el navegador (antes daba un error).",
+        "Android: avisa cuando hay una versión nueva, con un botón para descargarla; se "
+        "instala encima sin perder nada. También en Yo > «Buscar actualizaciones».",
         "Puente con Letterboxd (Ajustes, debajo de «Tus amigos de FilmAffinity»): si tienes "
         "cuenta allí, pon tu usuario y Kinora te propone pasar a FilmAffinity las notas que "
         "pongas en Letterboxd (también salen en «Hoy en Kinora»), y te prepara un archivo "

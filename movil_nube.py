@@ -14,7 +14,7 @@ esperan a la red):
     movil_nube.cargar_claves(Path(__file__).parent)     # el .env que va con la aplicación
     movil_nube.preparar_carpeta(os.environ["FLET_APP_STORAGE_DATA"])
     if not movil_nube.conectado():
-        movil_nube.conectar(lambda url: page.run_task(ft.UrlLauncher().launch_url, url))
+        movil_nube.conectar(lambda url: page.run_task(lanzador.launch_url, url))   # lanzador = ft.UrlLauncher(), creado en main
     resumen = movil_nube.sincronizar(avisar)            # avisar(texto, fraccion=None)
     if resumen["copia"]: ... volver a abrir el recomendador (la base de datos es otra)
 """
@@ -143,10 +143,17 @@ def conectar(abrir_url, avisar=None):
     hay que pasarla por page.run_task (ver arriba). Devuelve el correo de la cuenta."""
     def abrir(url):
         resultado = abrir_url(url)
-        if inspect.isawaitable(resultado):
-            if inspect.iscoroutine(resultado):
-                resultado.close()
+        # page.run_task devuelve un TaskFuture, que también es «awaitable»: eso está bien.
+        # Lo que no vale es una corrutina suelta (launch_url sin pasar por page.run_task)
+        if inspect.iscoroutine(resultado):
+            resultado.close()
             raise TypeError("abrir_url devuelve una corrutina: pásala por page.run_task")
+        if hasattr(resultado, "result"):
+            try:
+                resultado.result(20)
+            except Exception as error:
+                raise ErrorNube("No se ha podido abrir el navegador. Inténtalo otra vez o "
+                                "usa «Tengo un QR del ordenador».") from error
     try:
         return _con_textos_claros(nube.conectar, _aviso(avisar), abrir=abrir)
     except ErrorNube as error:
