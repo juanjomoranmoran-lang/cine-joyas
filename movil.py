@@ -161,7 +161,7 @@ def main(page: ft.Page):
             pass
 
     estado = {"rec": None, "seccion": 0, "mas": [], "baraja": None, "tipo": "peliculas",
-              "mi_cine": "interesan", "orden_interesan": "fecha",
+              "mi_cine": "interesan", "orden_interesan": "fecha", "cache": {}, "turno": 0,
               "filtros": {"gratis": False, "hoy": False, "joyas": False, "decada": None}}
     candado = threading.RLock()          # el recomendador no admite dos consultas a la vez
 
@@ -372,6 +372,30 @@ def main(page: ft.Page):
         padding=ft.Padding(18, 14, 18, 6))
 
     # Aviso de versión nueva (arriba, bajo el logotipo)
+    # Cómo va la sincronización con el ordenador (sobre todo al bajar la copia completa)
+    texto_sync = texto("", 13, C["TEXTO"])
+    barra_sync = ft.ProgressBar(value=None, color=C["ACENTO"], bgcolor=C["PANEL_ALTO"],
+                                height=4, border_radius=2)
+    progreso_sync = ft.Container(ft.Column([texto_sync, barra_sync], spacing=6),
+                                 visible=False, bgcolor=C["PANEL"], border_radius=14,
+                                 margin=ft.Margin(16, 0, 16, 6), padding=ft.Padding(14, 10, 14, 10))
+    ultimo_sync = {"t": 0.0}
+
+    def avisar_sync(mensaje, fraccion=None):
+        """Lo que va diciendo movil_nube: «Bajando 45 de 120 MB...», con su barra."""
+        import time as _t
+        ahora = _t.monotonic()
+        if fraccion is not None and 0 < fraccion < 1 and ahora - ultimo_sync["t"] < 0.4:
+            return                       # sin saturar la pantalla de actualizaciones
+        ultimo_sync["t"] = ahora
+        texto_sync.value = mensaje
+        barra_sync.value = fraccion if fraccion is not None and fraccion > 0 else None
+        progreso_sync.visible = True
+        try:
+            page.update()
+        except Exception:
+            pass
+
     aviso_version = ft.Container(visible=False, bgcolor=C["PANEL"], border_radius=14,
                                  margin=ft.Margin(16, 0, 16, 6), padding=ft.Padding(14, 8, 8, 8))
 
@@ -405,7 +429,12 @@ def main(page: ft.Page):
                 aviso("Toca «Descargar» arriba; al terminar, abre el archivo para instalarla.")
         en_hilo(tarea)
 
+    hilo_seccion = threading.local()     # qué visita a una sección pinta este hilo
+
     def pintar(controles, mas=None, hacer=None):
+        turno = getattr(hilo_seccion, "turno", None)
+        if turno is not None and turno != estado["turno"]:
+            return                       # te has ido a otra sección mientras se preparaba
         lista.controls = [c for c in controles if c is not None]
         estado["mas"], estado["hacer"] = list(mas or []), hacer
         page.update()
@@ -414,9 +443,14 @@ def main(page: ft.Page):
         return ft.Container(ft.Row([ft.ProgressRing(width=18, height=18, stroke_width=2,
                                                     color=C["ACENTO"]),
                                     texto(mensaje, 14, C["GRIS"])], spacing=12),
-                            padding=ft.Padding(4, 30, 4, 30))
+                            padding=ft.Padding(4, 30, 4, 30), data="cargando")
 
     def cambiar_seccion(e):
+        # Se guarda tal como está (con lo que hayas bajado): al volver, sale al momento
+        if not modo_sin_fa() and estado["rec"] is not None and not any(
+                getattr(c, "data", None) == "cargando" for c in lista.controls):
+            estado["cache"][estado["seccion"]] = (list(lista.controls), list(estado["mas"]),
+                                                  estado.get("hacer"))
         estado["seccion"] = e.control.selected_index
         mostrar()
 
@@ -433,7 +467,26 @@ def main(page: ft.Page):
         if estado["rec"] is None:
             pantalla_sin_datos()
             return
-        [para_ti, sugerencias_, buscar, mi_cine, yo][estado["seccion"]]()
+        i = estado["seccion"]
+        estado["turno"] += 1
+        guardado = estado["cache"].pop(i, None)
+        if guardado:
+            lista.controls, estado["mas"], estado["hacer"] = guardado
+            page.update()
+            return
+        # La sección se prepara en segundo plano: la barra responde al momento
+        lista.controls = [cargando()]
+        estado["mas"] = []
+        page.update()
+        turno = estado["turno"]
+
+        def tarea():
+            hilo_seccion.turno = turno
+            try:
+                [para_ti, sugerencias_, buscar, mi_cine, yo][i]()
+            except Exception as error:
+                print("sección", i, repr(error))
+        en_hilo(tarea)
 
     # ---------- Para ti ----------
 
@@ -951,6 +1004,7 @@ def main(page: ft.Page):
 
         def cambiar(lid, si):
             (listas.anadir if si else listas.quitar)(lid, pid)
+            estado["cache"].clear()
 
         def creada(lid):
             listas.anadir(lid, pid)
@@ -1020,29 +1074,28 @@ def main(page: ft.Page):
         pintar(piezas)
 
     def diario_(cabeza_mi_cine):
+        """Todo tu historial de votos (con el mes de cabecera, sin fin) o el resumen de un
+        mes o un año, como en el Diario del ordenador."""
         import mi_diario
         rec = estado["rec"]
+        modo = estado.setdefault("diario_modo", "todo")
         with candado:
             d = mi_diario.Diario(rec)
-            periodo = d.este_mes()
-            res = d.resumen(periodo)
-            if not res.get("total"):
-                anteriores = d.con_votos("mes")
-                if anteriores:
-                    periodo = anteriores[0][0]
-                    res = d.resumen(periodo)
         cabeza = list(cabeza_mi_cine)
-        if res.get("total"):
-            datos = [("Películas", res.get("peliculas", 0)), ("Tu media",
-                     nota_corta(round(res["media"], 1)))]
-            cabeza.append(panel(ft.Column([
-                texto(res["nombre"].capitalize(), 17, peso="semi"),
-                ft.Row([ft.Column([texto(str(v), 24, C["ACENTO_TEXTO"], "semi"),
-                                   texto(n, 12, C["GRIS"])], spacing=0)
-                        for n, v in datos], spacing=30)], spacing=8)))
-        entradas = list(reversed(sorted(res.get("entradas") or [])))
+
+        def cambiar_modo(nuevo):
+            estado["diario_modo"] = nuevo
+            estado.pop("diario_periodo", None)
+            mi_cine()
+        cabeza.append(chips([("todo", "Todo"), ("mes", "Por meses"), ("anio", "Por años")],
+                            modo, cambiar_modo))
 
         def hacer(e):
+            if e[0] == "cabecera":
+                return ft.Container(ft.Row([texto(e[1], 16, peso="semi"),
+                                            texto(e[2], 12, C["GRIS"])], spacing=8,
+                                           vertical_alignment=ft.CrossAxisAlignment.END),
+                                    padding=ft.Padding(4, 12, 4, 0))
             fecha, pid, nota = e
             r = rec._fila(pid)
             return ft.Container(
@@ -1050,10 +1103,87 @@ def main(page: ft.Page):
                 on_click=lambda ev, p=pid: abrir_ficha(p),
                 content=ft.Row([poster(r.get("poster"), 46, 69, 10),
                                 ft.Column([texto(r["titulo"], 15, peso="medio", max_lines=2),
-                                           texto(fecha_larga(fecha) or "", 12, C["GRIS"])],
-                                          spacing=3, expand=True),
+                                           texto(" · ".join(x for x in (
+                                               fecha_larga(fecha) if fecha else None,
+                                               str(r.get("anio") or "") or None) if x), 12,
+                                               C["GRIS"])], spacing=3, expand=True),
                                 caja_nota(nota, propia=True)], spacing=12))
-        pintar(cabeza + [hacer(e) for e in entradas[:20]], entradas[20:], hacer)
+
+        if modo == "todo":
+            entradas = list(d.entradas)
+            sin_fecha = [(None, pid, n) for pid, (n, f) in rec.votos.items() if not f]
+            total = len(entradas) + len(sin_fecha)
+            if not total:
+                pintar(cabeza + [explicacion("Aún no has votado ninguna película.")])
+                return
+            notas = [n for _, _, n in entradas + sin_fecha]
+            datos = [("Votos", f"{total:,}".replace(",", ".")),
+                     ("Tu media", nota_corta(round(sum(notas) / len(notas), 1)))]
+            if entradas:
+                datos.append(("Desde", entradas[-1][0][:4]))
+            cabeza.append(panel(ft.Row([ft.Column([texto(str(v), 24, C["ACENTO_TEXTO"], "semi"),
+                                                   texto(n, 12, C["GRIS"])], spacing=0)
+                                        for n, v in datos], spacing=30)))
+            # Con el mes de cabecera cada vez que cambia
+            filas, mes = [], None
+            for e in entradas:
+                if e[0][:7] != mes:
+                    mes = e[0][:7]
+                    n = d.meses_con_votos.get(mes, 0)
+                    filas.append(("cabecera",
+                                  mi_diario.nombre_periodo(("mes", mes)).capitalize(),
+                                  f"{n} voto{'s' if n != 1 else ''}"))
+                filas.append(e)
+            if sin_fecha:
+                filas.append(("cabecera", "Sin fecha", f"{len(sin_fecha)} votos"))
+                filas += sorted(sin_fecha, key=lambda e: -e[2])
+            pintar(cabeza + [hacer(e) for e in filas[:30]], filas[30:], hacer)
+            return
+
+        # Por meses o por años: el resumen de uno, con todos los periodos para elegir
+        periodos = d.con_votos(modo)
+        if not periodos:
+            pintar(cabeza + [explicacion("Aún no has votado ninguna película.")])
+            return
+        periodo = estado.get("diario_periodo") or periodos[0][0]
+        if periodo[0] != modo:
+            periodo = periodos[0][0]
+
+        def elegir(valor):
+            estado["diario_periodo"] = (modo, valor)
+            mi_cine()
+        cabeza.append(chips([(p[1], (mi_diario.nombre_periodo(p) if modo == "anio" else
+                                     mi_diario.nombre_periodo(p).replace(" de ", " ")) +
+                              f" · {n}") for p, n in periodos], periodo[1], elegir))
+        with candado:
+            res = d.resumen(periodo)
+        if res.get("total"):
+            datos = [("Películas", res.get("peliculas", 0)),
+                     ("Tu media", nota_corta(round(res["media"], 1)))]
+            if res.get("series"):
+                datos.append(("Series", len(res["series"])))
+            if res.get("documentales"):
+                datos.append(("Documentales", len(res["documentales"])))
+            filas_res = [texto(res["nombre"].capitalize(), 17, peso="semi")]
+            if res.get("frase"):
+                filas_res.append(texto(res["frase"], 13, C["GRIS"]))
+            filas_res.append(ft.Row([ft.Column([texto(str(v), 24, C["ACENTO_TEXTO"], "semi"),
+                                                texto(n, 12, C["GRIS"])], spacing=0)
+                                     for n, v in datos], spacing=24, wrap=True))
+            for clave, nombre in (("directores", "Directores"), ("generos", "Géneros"),
+                                  ("corrientes", "Corrientes"), ("decadas", "Décadas"),
+                                  ("paises", "Países")):
+                if res.get(clave):
+                    filas_res.append(texto(f"{nombre}: " + ", ".join(
+                        f"{x} ({n})" for x, n in res[clave]), 13))
+            cabeza.append(panel(ft.Column(filas_res, spacing=8)))
+            if res.get("descubrimientos"):
+                cabeza.append(fila_deslizable("Tus descubrimientos", "Joyas poco conocidas "
+                                              "a las que diste 8 o más", [
+                                                  dict(rec._fila(pid), pie=f"Le diste un {n}")
+                                                  for _, pid, n in res["descubrimientos"][:15]]))
+        entradas = sorted(res.get("entradas") or [], reverse=True)
+        pintar(cabeza + [hacer(e) for e in entradas[:30]], entradas[30:], hacer)
 
     # ---------- Yo: nivel, título, sincronización, tema ----------
 
@@ -1110,6 +1240,7 @@ def main(page: ft.Page):
             (elegidas.add if si else elegidas.discard)(nombre)
             donde_ver.guardar_mis_plataformas(elegidas)
             ajuste_del_movil(donde_ver.CLAVE_MIS)
+            estado["cache"].clear()
             if estado["rec"]:
                 with candado:
                     estado["rec"].recargar_plataformas()
@@ -1244,13 +1375,14 @@ def main(page: ft.Page):
                         if estado["rec"]:
                             estado["rec"].cerrar()
                             estado["rec"] = None
-                        resultado = movil_nube.sincronizar(lambda t, f=None: None)
+                        resultado = movil_nube.sincronizar(avisar_sync)
+                        avisar_sync("Preparando tus recomendaciones...")
                         cargar_recomendador()
                 else:
                     # Solo intercambia votos y marcas: la app sigue usable, y el recomendador
                     # se recarga aparte solo si han llegado cambios de otros equipos
                     with candado:
-                        resultado = movil_nube.sincronizar(lambda t, f=None: None)
+                        resultado = movil_nube.sincronizar(avisar_sync)
                     if (resultado or {}).get("cambios"):
                         nuevo = Recomendador()
                         with candado:
@@ -1266,6 +1398,8 @@ def main(page: ft.Page):
             finally:
                 estado["sincronizando"] = False
                 sincronizando.visible = False
+                progreso_sync.visible = False
+                estado["cache"].clear()
                 mostrar()
         en_hilo(tarea)
 
@@ -1471,9 +1605,20 @@ def main(page: ft.Page):
             f = rec.ficha(pid)
         cuerpo = ft.ListView(expand=True, spacing=14, padding=ft.Padding(16, 6, 16, 30))
 
-        def pintar_ficha():
+        caja_tu_nota = panel(ft.Column())
+
+        def pintar_tu_nota():
+            """Solo el panel de tu nota y las marcas: votar no redibuja la ficha entera."""
             with candado:
                 f.update(rec.ficha(pid))
+            caja_tu_nota.content = ft.Column([texto("Tu nota", 15, peso="semi"),
+                                              selector_nota(), fila_marcas()], spacing=12)
+            estado["cache"].clear()          # las listas de las secciones han cambiado
+            page.update()
+
+        def pintar_ficha():
+            """Primero lo rápido (cabecera, tu nota, sinopsis...), al momento; luego, en
+            segundo plano, lo que cuesta calcular, bloque a bloque."""
             datos = " · ".join(str(x) for x in (f.get("anio"), f.get("pais"),
                                f"{f['duracion']} min" if f.get("duracion") else None) if x)
             piezas = [ft.Row([poster_galeria(pid, poster_grande(f.get("poster")), 150, 225),
@@ -1487,17 +1632,35 @@ def main(page: ft.Page):
                                         spacing=6, expand=True)],
                              spacing=14, vertical_alignment=ft.CrossAxisAlignment.START)]
             piezas.append(bloque_vlc)
-            piezas.append(panel(ft.Column([texto("Tu nota", 15, peso="semi"),
-                                           selector_nota(), fila_marcas()], spacing=12)))
+            caja_tu_nota.content = ft.Column([texto("Tu nota", 15, peso="semi"),
+                                              selector_nota(), fila_marcas()], spacing=12)
+            piezas.append(caja_tu_nota)
             if f.get("sinopsis"):
                 piezas.append(texto(f["sinopsis"], 14, max_lines=12,
                                     overflow=ft.TextOverflow.ELLIPSIS))
-            piezas += [x for x in (bloque_donde(), bloque_amigos(), bloque_personas(),
-                                   bloque_etiquetas(), bloque_recuerda(), bloque_relacionadas(),
-                                   bloque_arbol(), bloque_estetica(), bloque_saga(),
-                                   bloque_almas()) if x]
-            cuerpo.controls = piezas
+            piezas += [x for x in (bloque_amigos(), bloque_personas(), bloque_etiquetas())
+                       if x]
+            espera = cargando("Buscando más...")
+            cuerpo.controls = piezas + [espera]
             page.update()
+
+            def resto():
+                for hacer in (bloque_donde, bloque_recuerda, bloque_relacionadas, bloque_arbol,
+                              bloque_estetica, bloque_saga, bloque_almas):
+                    if not any(v.route == f"/ficha/{pid}" for v in page.views):
+                        return               # ya has salido de esta ficha
+                    try:
+                        bloque = hacer()
+                    except Exception as error:
+                        print("ficha:", hacer.__name__, repr(error))
+                        bloque = None
+                    if bloque is not None:
+                        cuerpo.controls.insert(len(cuerpo.controls) - 1, bloque)
+                        page.update()
+                if espera in cuerpo.controls:
+                    cuerpo.controls.remove(espera)
+                    page.update()
+            en_hilo(resto)
 
         def selector_nota():
             actual = f.get("tu_nota")
@@ -1523,15 +1686,15 @@ def main(page: ft.Page):
         def votar(n):
             with candado:
                 rec.votar(pid, float(n))
+            pintar_tu_nota()
             aviso(f"Votada con un {n}. Al sincronizar irá a tu ordenador, y él la pasa a "
                   "FilmAffinity.")
-            pintar_ficha()
             sincronizar_en_silencio()
 
         def quitar():
             with candado:
                 rec.quitar_voto(pid)
-            pintar_ficha()
+            pintar_tu_nota()
             sincronizar_en_silencio()
 
         def fila_marcas():
@@ -1558,7 +1721,7 @@ def main(page: ft.Page):
                     rec.marcar(pid, marca)
                 else:
                     rec.quitar_marca(pid)
-            pintar_ficha()
+            pintar_tu_nota()
             sincronizar_en_silencio()
 
         def bloque_donde():
@@ -1679,8 +1842,14 @@ def main(page: ft.Page):
                     for x in (generacion if isinstance(generacion, list) else [generacion]):
                         planas.append(dict(x, pie=("Antes · " if lado == "antes" else
                                                    "Después · ") + (x.get("porque") or "")))
-            return fila_deslizable("Su árbol", "Las que la inspiraron y las que vinieron "
-                                   "después", planas[:16])
+            fila_a = fila_deslizable("Su árbol", "Las que la inspiraron y las que vinieron "
+                                     "después", planas[:16])
+            if not fila_a:
+                return None
+            return ft.Column([fila_a, ft.TextButton(
+                "Ver árbol completo", icon=ft.Icons.ACCOUNT_TREE_OUTLINED,
+                style=ft.ButtonStyle(color=C["ACENTO_TEXTO"]),
+                on_click=lambda e: abrir_arbol(pid))], spacing=0)
 
         def bloque_estetica():
             import estilo
@@ -1727,9 +1896,8 @@ def main(page: ft.Page):
                 spacing=10))
 
         vista_detalle(f"/ficha/{pid}", f["titulo"] or "", cuerpo)
+        estado["ficha_abierta"] = pid
         en_hilo(buscar_en_jellyfin)
-        cuerpo.controls = [cargando()]
-        page.update()
         pintar_ficha()
 
     # ---------- ver en VLC (Jellyfin) ----------
@@ -1866,6 +2034,46 @@ def main(page: ft.Page):
             lista, url, usuario, clave,
             ft.FilledButton("Conectar", icon=ft.Icons.LINK, on_click=conectar_jf),
             aviso_jf], spacing=10))
+    # ---------- árbol completo ----------
+
+    def abrir_arbol(pid):
+        """Su familia en tres generaciones hacia atrás y hacia delante (genealogia.py)."""
+        rec = estado["rec"]
+
+        def construir():
+            import genealogia
+            a = genealogia.arbol(rec, pid)
+            centro = rec._fila(pid)
+            piezas = [explicacion("Las películas de las que desciende y las que descienden "
+                                  "de ella: comparten corriente, género, director o director "
+                                  "de fotografía, y vinieron antes o después.")]
+            nombres_antes = ("Sus padres", "Sus abuelos", "Sus bisabuelos")
+            nombres_despues = ("Sus hijas", "Sus nietas", "Sus bisnietas")
+            for nivel, g in reversed(list(enumerate(a["antes"]))):
+                piezas.append(fila_generacion(nombres_antes[min(nivel, 2)], g))
+            piezas.append(ft.Container(ft.Row([
+                poster(poster_grande(centro.get("poster")), 70, 105, 10),
+                ft.Column([texto("La película", 12, C["GRIS"]),
+                           texto(centro["titulo"], 17, C["ACENTO_TEXTO"], "semi"),
+                           texto(str(centro.get("anio") or ""), 13, C["GRIS"])], spacing=2,
+                          expand=True)], spacing=12), padding=12, border_radius=18,
+                bgcolor=C["TONO"], on_click=lambda e: cerrar_vista()))
+            for nivel, g in enumerate(a["despues"]):
+                piezas.append(fila_generacion(nombres_despues[min(nivel, 2)], g))
+            if not a["antes"] and not a["despues"]:
+                piezas.append(explicacion("Aún no le encuentro familia."))
+            return piezas
+        pagina(f"/arbol/{pid}", "Su árbol", construir)
+
+    def fila_generacion(nombre, g):
+        g = sorted(g, key=lambda x: x.get("anio") or 0)
+        anios = [x["anio"] for x in g if x.get("anio")]
+        rango = (f"{min(anios)}–{max(anios)}" if anios and min(anios) != max(anios)
+                 else str(anios[0]) if anios else None)
+        return fila_deslizable(nombre, rango, [
+            dict(x, pie=(f"De «{x['padre']}» · " if x.get("padre") else "") +
+                 (x.get("porque") or "")) for x in g])
+
     # ---------- galería de imágenes (TMDb) ----------
 
     def franja_paleta(paleta, ancho=200, alto=10):
@@ -2249,6 +2457,7 @@ def main(page: ft.Page):
 
     def sincronizar_en_silencio():
         """Tras votar o marcar, sube los cambios (si hay Drive conectado) sin molestar."""
+        estado["cache"].clear()          # lo guardado de las secciones ya no vale
         try:
             import movil_nube
             if not movil_nube.conectado():
@@ -2332,6 +2541,9 @@ def main(page: ft.Page):
         if len(page.views) > 1:
             page.views.pop()
             estado["foto"].pop()
+            ruta = page.views[-1].route or ""
+            estado["ficha_abierta"] = int(ruta.rsplit("/", 1)[1]) \
+                if ruta.startswith("/ficha/") else None
             page.update()
 
     def vista_detalle(ruta, titulo, cuerpo):
@@ -2382,7 +2594,8 @@ def main(page: ft.Page):
     page.views.clear()
     # En las capturas, la barra de abajo va dentro de la pantalla (para que salga en la foto)
     foto_raiz = ft.Screenshot(ft.Container(
-        ft.Column([cabecera, aviso_version, lista] + ([barra] if CAPTURAS else []), spacing=0,
+        ft.Column([cabecera, progreso_sync, aviso_version, lista] +
+                  ([barra] if CAPTURAS else []), spacing=0,
                   expand=True),
         bgcolor=C["FONDO"], expand=True), expand=True)
     estado["foto"] = [foto_raiz]
