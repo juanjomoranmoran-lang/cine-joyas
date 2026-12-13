@@ -25,6 +25,10 @@ NOVEDADES = [
         "Lo más jugoso también sale en «Hoy en Kinora».",
         "Los votos de tus amigos se miran una vez al día, para que «ayer» sea ayer de "
         "verdad.",
+        "Tu título de personaje (en Tu nivel) refleja ahora el conjunto de tus gustos: "
+        "sale de la película que mejor reúne tus rasgos dominantes, no de tu nota más alta "
+        "suelta.",
+        "Las listas también viajan entre tus equipos con la copia en Google Drive.",
     ]),
     ("1.6.0", [
         "Cine Joyas ahora se llama Kinora, con un aspecto nuevo: tema oscuro por defecto, "

@@ -291,9 +291,28 @@ def _normal(texto):
     return re.sub(r"[¡!¿?«»\"']", "", t).strip()
 
 
+NUCLEO = 40                 # cuántos rasgos forman tu núcleo de gustos
+RASGOS_MINIMOS = 15         # con menos rasgos conocidos, una película no te representa
+
+
+def nucleo(rec, cuantos=NUCLEO):
+    """Tus rasgos dominantes en todo tu historial: los que más te gustan (afinidad) pesados
+    por cuántas películas te han gustado (8 o más) con ese rasgo. {rasgo: peso}"""
+    gustadas = Counter()
+    for pid, (nota, _) in rec.votos.items():
+        if nota >= 8:
+            gustadas.update(rec.rasgos.get(pid, ()))
+    pesos = sorted(((rec.afinidad.get(r, 0) * math.log1p(n), r)
+                    for r, n in gustadas.items() if n >= 3), reverse=True)
+    return {r: p for p, r in pesos[:cuantos] if p > 0}
+
+
 def titulos_posibles(rec):
-    """Títulos de personaje de las películas que más te gustaron, de mejor a peor: tu nota
-    y lo bien que encaja la película con tus rasgos más fuertes. [(título, película, nota)]"""
+    """Títulos de personaje de las películas que mejor encarnan el conjunto de tus gustos,
+    de mejor a peor. Cuenta sobre todo cuántos de tus rasgos dominantes reúne la película;
+    la nota solo desempata un poco (todas son de 8 o más). Una película suelta, con pocos
+    rasgos conocidos o lejos de tu núcleo, no gana por llevar un 10. [(título, película, nota)]"""
+    centro = nucleo(rec)
     puestos = []
     for pid, (nota, _) in rec.votos.items():
         if nota < 8 or pid not in rec.fichas:
@@ -305,9 +324,10 @@ def titulos_posibles(rec):
         for a, comienzos, texto in TITULOS:
             if abs(a - anio) <= 1 and any(nt.startswith(c) for c in comienzos):
                 rasgos = rec.rasgos.get(pid, ())
-                encaje = (sum(rec.afinidad.get(r, 0) for r in rasgos)
-                          / math.sqrt(len(rasgos)) if rasgos else 0)
-                puestos.append((nota * 2 + encaje, texto, titulo, nota))
+                encaje = sum(centro.get(r, 0) for r in rasgos)
+                if len(rasgos) < RASGOS_MINIMOS:
+                    encaje *= len(rasgos) / RASGOS_MINIMOS
+                puestos.append((encaje * (1 + 0.15 * (nota - 8)), texto, titulo, nota))
                 break
     puestos.sort(reverse=True)
     vistos, salida = set(), []
