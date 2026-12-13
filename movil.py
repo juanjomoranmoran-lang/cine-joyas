@@ -22,6 +22,7 @@ Para probarlo en el ordenador (ventana de tamaño móvil):
 Con KINORA_CAPTURAS=<carpeta> recorre las pantallas, guarda una captura de cada una y se
 cierra. KINORA_TEMA=claro fuerza el tema claro.
 """
+import json
 import os
 import random
 import threading
@@ -78,6 +79,12 @@ FUENTES = {"Outfit": "fonts/Outfit-Regular.ttf",
            "Outfit SemiBold": "fonts/Outfit-SemiBold.ttf",
            "Outfit Bold": "fonts/Outfit-Bold.ttf"}
 POSTER = "https://image.tmdb.org/t/p/w500"
+# Sin FilmAffinity ni ordenador (sin_fa.py): todo sale de TMDb y de lo que votes aquí
+SECCIONES_SIN_FA = [("Para ti", ft.Icons.AUTO_AWESOME_OUTLINED, ft.Icons.AUTO_AWESOME),
+                    ("Votar", ft.Icons.STAR_OUTLINE, ft.Icons.STAR),
+                    ("Buscar", ft.Icons.SEARCH, ft.Icons.SEARCH),
+                    ("Mis votos", ft.Icons.BOOKMARKS_OUTLINED, ft.Icons.BOOKMARKS),
+                    ("Yo", ft.Icons.PERSON_OUTLINE, ft.Icons.PERSON)]
 SECCIONES = [("Para ti", ft.Icons.AUTO_AWESOME_OUTLINED, ft.Icons.AUTO_AWESOME),
              ("Sugerencias", ft.Icons.EXPLORE_OUTLINED, ft.Icons.EXPLORE),
              ("Buscar", ft.Icons.SEARCH, ft.Icons.SEARCH),
@@ -234,7 +241,7 @@ def main(page: ft.Page):
                                     bgcolor=C["TONO"]))
         caja = ft.Container(
             bgcolor=C["PANEL"], border_radius=22, border=ft.Border.all(1, C["LINEA"]),
-            padding=10, on_click=lambda e, p=r["id"]: abrir_ficha(p))
+            padding=10, on_click=lambda e, r=r: abrir_pelicula(r))
         if volver:
             def retirar(e, p=r["id"]):
                 with candado:
@@ -260,7 +267,7 @@ def main(page: ft.Page):
     def mini(r, pie=None):
         """Póster con título debajo, para las filas deslizables."""
         return ft.Container(
-            width=124, on_click=lambda e, p=r["id"]: abrir_ficha(p),
+            width=124, on_click=lambda e, r=r: abrir_pelicula(r),
             content=ft.Column([
                 poster(poster_grande(r.get("poster")), 124, 186),
                 texto(r.get("titulo") or "", 13, peso="medio", max_lines=2,
@@ -322,7 +329,8 @@ def main(page: ft.Page):
                                                 if x)
         return ft.Container(
             padding=8, border_radius=16, bgcolor=C["PANEL"],
-            on_click=(lambda e, p=r["id"]: abrir_ficha(p)) if r.get("id") else None,
+            on_click=(lambda e, r=r: abrir_pelicula(r)) if r.get("id") or r.get("tmdb_id")
+            else None,
             content=ft.Row([poster(r.get("poster"), 52, 78, 10),
                             ft.Column([texto(r.get("titulo") or "", 15, peso="medio",
                                              max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
@@ -335,6 +343,13 @@ def main(page: ft.Page):
 
     def explicacion(valor):
         return texto(valor, 14, C["GRIS"])
+
+    def abrir_pelicula(r):
+        """Su ficha: la de siempre si está en tu base de datos; si no, la de TMDb."""
+        if r.get("id"):
+            abrir_ficha(r["id"])
+        elif r.get("tmdb_id"):
+            abrir_ficha_tmdb(r["tmdb_id"])
 
     # ---------- la estructura: arriba la marca, en medio la lista, abajo las secciones ----------
 
@@ -412,6 +427,9 @@ def main(page: ft.Page):
             icon=i, selected_icon=s, label=n) for n, i, s in SECCIONES])
 
     def mostrar():
+        if modo_sin_fa():
+            [para_ti_sf, votar_sf, buscar, mis_votos_sf, yo_sf][estado["seccion"]]()
+            return
         if estado["rec"] is None:
             pantalla_sin_datos()
             return
@@ -717,6 +735,11 @@ def main(page: ft.Page):
         valor = (campo.value or "").strip()
         if len(valor) < 2:
             resultados.controls = []
+        elif modo_sin_fa():
+            if e is not None and getattr(e, "name", "") == "submit" or e == "tmdb":
+                buscar_tmdb(valor, [])
+                return
+            resultados.controls = [texto("Pulsa Intro para buscar en TMDb.", 14, C["GRIS"])]
         elif not estado["rec"]:
             resultados.controls = [texto("Primero conecta tu Google Drive (en Yo) para traer "
                                          "tus datos del ordenador.", 14, C["GRIS"])]
@@ -735,8 +758,45 @@ def main(page: ft.Page):
                     etiqueta(x["nombre"], lambda e, i=x["id"]: abrir_persona(i),
                              f"{x['rol']} · {x['peliculas']} películas") for x in personas]))
             controles += [fila_resultado(r) for r in filas]
-            resultados.controls = (controles or
-                                   [texto("No encuentro nada con eso.", 14, C["GRIS"])])
+            if not controles:
+                controles.append(texto("No la encuentro en tu base de datos.", 14, C["GRIS"]))
+            controles.append(ft.Row([ft.OutlinedButton(
+                "Buscar también en TMDb", icon=ft.Icons.TRAVEL_EXPLORE,
+                on_click=lambda e, v=valor, c=list(controles): buscar_tmdb(v, c))]))
+            resultados.controls = controles
+        page.update()
+
+    def buscar_tmdb(valor, antes):
+        """Personas y películas de TMDb (también las que aún no están en tu base de datos)."""
+        import al_momento
+        resultados.controls = [c for c in antes if not isinstance(c, ft.Row) or
+                               not any(isinstance(x, ft.OutlinedButton) for x in c.controls)]
+        resultados.controls.append(cargando("Buscando en TMDb..."))
+        page.update()
+        try:
+            r = al_momento.buscar_tmdb(valor)
+        except Exception as error:
+            print("buscar en TMDb:", repr(error))
+            r = None
+        resultados.controls.pop()
+        if r is None:
+            resultados.controls.append(explicacion("No he podido buscar en TMDb. Comprueba "
+                                                   "la conexión."))
+        else:
+            resultados.controls.append(titulo_seccion("En TMDb"))
+            if r["personas"] and estado["rec"]:
+                resultados.controls.append(nube_etiquetas([
+                    etiqueta(x["nombre"], lambda e, i=x["id"]: abrir_persona(i),
+                             ", ".join(x.get("conocida_por") or [])[:40] or x.get("rol"))
+                    for x in r["personas"][:10]]))
+            for x in r["peliculas"]:
+                fila_t = dict(x, id=x.get("id") if estado["rec"] else None,
+                              poster=f"https://image.tmdb.org/t/p/w185{x['poster']}"
+                              if x.get("poster") else None,
+                              pie=" · ".join(str(y) for y in (x.get("anio"), f"{x['votos']} votos en TMDb") if y))
+                resultados.controls.append(fila(fila_t, ft.Container()))
+            if not r["personas"] and not r["peliculas"]:
+                resultados.controls.append(explicacion("TMDb tampoco encuentra nada con eso."))
         page.update()
     campo.on_submit = al_buscar
     campo.on_change = lambda e: al_buscar() if len(e.control.value or "") >= 3 else None
@@ -1218,12 +1278,194 @@ def main(page: ft.Page):
                   "gemelas, tus amigos y tus recomendaciones. Conecta el mismo Google Drive "
                   "que en Kinora del ordenador (Ajustes > Copia en Google Drive) y los traigo.",
                   14, C["GRIS"], text_align=ft.TextAlign.CENTER),
-            panel_nube()]
+            panel_nube(),
+            panel(ft.Column([
+                texto("¿No usas Kinora en el ordenador?", 16, peso="semi"),
+                texto("Empieza aquí, sin FilmAffinity: vota unas cuantas películas que hayas "
+                      "visto y te recomiendo con los datos de TMDb.", 13, C["GRIS"]),
+                ft.OutlinedButton("Empezar sin ordenador", icon=ft.Icons.ARROW_FORWARD,
+                                  on_click=lambda e: entrar_sin_fa())], spacing=10))]
         page.update()
+
+    # ---------- sin FilmAffinity ni ordenador (sin_fa.py) ----------
+
+    def modo_sin_fa():
+        if estado["rec"] is not None or not config.RUTA_BD.exists():
+            return False
+        try:
+            import sin_fa
+            return sin_fa.activo()
+        except Exception:
+            return False
+
+    def poner_secciones(secciones):
+        barra.destinations = [ft.NavigationBarDestination(icon=i, selected_icon=sel, label=n)
+                              for n, i, sel in secciones]
+
+    def entrar_sin_fa():
+        import sin_fa
+        config.preparar_tablas()
+        sin_fa.activar(True)
+        poner_secciones(SECCIONES_SIN_FA)
+        r = sin_fa.resumen()
+        estado["seccion"] = barra.selected_index = 0 if r["listo"] else 1
+        mostrar()
+
+    def salir_sin_fa():
+        import sin_fa
+        sin_fa.activar(False)
+        poner_secciones(SECCIONES)
+        estado["seccion"] = barra.selected_index = 0
+        mostrar()
+
+    def votos_sin_fa(tmdb_id, al_votar=None, tamano=40):
+        """Los votos del 1 al 10 (en dos filas) de una película, sin FilmAffinity."""
+        import sin_fa
+        actual = sin_fa.nota_de(tmdb_id)
+
+        def votar(n):
+            sin_fa.votar(tmdb_id, None if n == actual else n)
+            if al_votar:
+                al_votar()
+        botones = []
+        for n in range(1, 11):
+            marcada = actual == n
+            botones.append(ft.Container(
+                texto(str(n), 15, C["SOBRE_ACENTO"] if marcada else C["TEXTO"], "semi"),
+                width=tamano, height=tamano, border_radius=tamano / 2,
+                alignment=ft.Alignment(0, 0),
+                bgcolor=C["ACENTO"] if marcada else C["PANEL_ALTO"],
+                on_click=lambda e, n=n: votar(n)))
+        return ft.Column([ft.Row(botones[:5], spacing=6), ft.Row(botones[5:], spacing=6)],
+                         spacing=6)
+
+    def contador_sf():
+        import sin_fa
+        r = sin_fa.resumen()
+        return (f"Llevas {r['votos']} votos." + (
+            f" Con {r['faltan']} más ya te recomiendo." if not r["listo"] else
+            " Ya puedo recomendarte; cuantas más votes, mejor."))
+
+    def votar_sf(pagina=0):
+        import sin_fa
+        cuenta = texto(contador_sf(), 14, peso="medio")
+        cabeza = [titulo_seccion("Cuéntame qué has visto",
+                                 "Vota del 1 al 10 las que hayas visto; las demás, sáltalas"),
+                  cuenta]
+        pintar(cabeza + [cargando("Buscando películas conocidas...")])
+        try:
+            pelis = sin_fa.para_votar(pagina, json.loads(config.leer("sf_generos") or "[]"))
+        except Exception as error:
+            print("para votar:", repr(error))
+            pelis = []
+
+        def pieza(f):
+            caja = ft.Container(padding=10, border_radius=20, bgcolor=C["PANEL"])
+
+            def al_votar():
+                cuenta.value = contador_sf()
+                caja.content = contenido()
+                page.update()
+
+            def no_vista(e):
+                sin_fa.no_vista(f["tmdb_id"])
+                if caja in lista.controls:
+                    lista.controls.remove(caja)
+                page.update()
+
+            def contenido():
+                return ft.Row([
+                    ft.Container(poster(f.get("poster"), 84, 126, 12),
+                                 on_click=lambda e: abrir_ficha_tmdb(f["tmdb_id"])),
+                    ft.Column([texto(f["titulo"], 15, peso="semi", max_lines=2,
+                                     overflow=ft.TextOverflow.ELLIPSIS),
+                               texto(str(f.get("anio") or ""), 12, C["GRIS"]),
+                               votos_sin_fa(f["tmdb_id"], al_votar, 34),
+                               ft.TextButton("No la he visto", on_click=no_vista,
+                                             style=ft.ButtonStyle(color=C["GRIS"]))],
+                              spacing=4, expand=True)], spacing=12,
+                    vertical_alignment=ft.CrossAxisAlignment.START)
+            caja.content = contenido()
+            return caja
+        piezas = cabeza + [pieza(f) for f in pelis]
+        if not pelis:
+            piezas.append(explicacion("No he podido traer películas de TMDb. Comprueba la "
+                                      "conexión."))
+        piezas.append(ft.Row([ft.FilledButton("Más películas", icon=ft.Icons.REFRESH,
+                                              on_click=lambda e: votar_sf(pagina + 1)),
+                              ft.OutlinedButton("Ver mis recomendaciones", icon=ft.Icons.MOVIE,
+                                                on_click=lambda e: ir_a_seccion(0))],
+                             wrap=True, spacing=10))
+        pintar(piezas)
+
+    def ir_a_seccion(i):
+        estado["seccion"] = barra.selected_index = i
+        mostrar()
+
+    def tarjeta_sf(f):
+        return tarjeta_grande(dict(f, id=None, nota_fa=f.get("nota_tmdb")), f.get("motivo"))
+
+    def para_ti_sf():
+        import sin_fa
+        cabeza = [titulo_seccion("Para ti", "Según lo que has votado")]
+        r = sin_fa.resumen()
+        if not r["listo"]:
+            pintar(cabeza + [explicacion(contador_sf()),
+                             ft.Row([ft.FilledButton("Votar películas", icon=ft.Icons.STAR,
+                                                     on_click=lambda e: ir_a_seccion(1))])])
+            return
+        pintar(cabeza + [cargando("Preparando tus recomendaciones...")])
+        try:
+            pelis = sin_fa.recomendar(150, json.loads(config.leer("sf_generos") or "[]"))
+        except Exception as error:
+            pintar(cabeza + [explicacion(f"No he podido preparar tus recomendaciones ({error}).")])
+            return
+        cabeza.append(texto(f"Según tus {r['votos']} votos · vota más para afinarlas", 13,
+                            C["GRIS"]))
+        pintar(cabeza + [tarjeta_sf(f) for f in pelis[:POR_TANDA]], pelis[POR_TANDA:],
+               tarjeta_sf)
+
+    def mis_votos_sf():
+        import sin_fa
+        votos = sin_fa.mis_votos()
+        bd = sin_fa.conectar()
+        try:
+            fichas = {f["tmdb_id"]: f for f in sin_fa._fichas(bd, list(votos))}
+        finally:
+            bd.close()
+        orden = sorted(votos, key=lambda t: votos[t][1] or "", reverse=True)
+        filas = [fila(dict(fichas[t], id=None), caja_nota(votos[t][0], propia=True))
+                 for t in orden if t in fichas]
+        pintar([titulo_seccion("Mis votos", f"{len(filas)} películas")] +
+               (filas or [explicacion("Aún no has votado ninguna.")]))
+
+    def yo_sf():
+        pintar([titulo_seccion("Yo"),
+                panel(ft.Column([
+                    texto("Kinora sin FilmAffinity", 16, peso="semi"),
+                    texto("Tus recomendaciones salen de lo que votas aquí y de TMDb. Si un día "
+                          "usas Kinora en el ordenador con FilmAffinity, conecta aquí el mismo "
+                          "Google Drive para traer todo.", 13, C["GRIS"]),
+                    ft.TextButton("Usar los datos de mi ordenador", icon=ft.Icons.SYNC,
+                                  style=ft.ButtonStyle(color=C["ACENTO_TEXTO"]),
+                                  on_click=lambda e: salir_sin_fa())], spacing=10)),
+                panel(ft.Column([
+                    texto("Aspecto", 16, peso="semi"),
+                    ft.SegmentedButton(selected=[TEMA], segments=[
+                        ft.Segment(value="oscuro", label=ft.Text("Oscuro")),
+                        ft.Segment(value="claro", label=ft.Text("Claro"))],
+                        on_change=cambiar_tema)], spacing=10)),
+                ft.TextButton("Buscar actualizaciones", icon=ft.Icons.SYSTEM_UPDATE,
+                              on_click=lambda e: mirar_actualizacion(True)),
+                texto("Kinora " + config.VERSION + " · Datos de películas: TMDB. No afiliado "
+                      "a FilmAffinity.", 11, C["GRIS"])])
 
     # ---------- ficha a pantalla completa ----------
 
     def abrir_ficha(pid):
+        if pid < 0:                      # película que solo conocemos por TMDb
+            abrir_ficha_tmdb(-pid)
+            return
         rec = estado["rec"]
         with candado:
             f = rec.ficha(pid)
@@ -1234,7 +1476,7 @@ def main(page: ft.Page):
                 f.update(rec.ficha(pid))
             datos = " · ".join(str(x) for x in (f.get("anio"), f.get("pais"),
                                f"{f['duracion']} min" if f.get("duracion") else None) if x)
-            piezas = [ft.Row([poster(poster_grande(f.get("poster")), 150, 225, 18),
+            piezas = [ft.Row([poster_galeria(pid, poster_grande(f.get("poster")), 150, 225),
                               ft.Column([texto(f["titulo"] or "", 22, peso="semi"),
                                          texto(datos, 13, C["GRIS"]),
                                          texto(f.get("directores") or "", 14),
@@ -1252,7 +1494,8 @@ def main(page: ft.Page):
                                     overflow=ft.TextOverflow.ELLIPSIS))
             piezas += [x for x in (bloque_donde(), bloque_amigos(), bloque_personas(),
                                    bloque_etiquetas(), bloque_recuerda(), bloque_relacionadas(),
-                                   bloque_arbol(), bloque_saga(), bloque_almas()) if x]
+                                   bloque_arbol(), bloque_estetica(), bloque_saga(),
+                                   bloque_almas()) if x]
             cuerpo.controls = piezas
             page.update()
 
@@ -1439,6 +1682,32 @@ def main(page: ft.Page):
             return fila_deslizable("Su árbol", "Las que la inspiraron y las que vinieron "
                                    "después", planas[:16])
 
+        def bloque_estetica():
+            import estilo
+            try:
+                with candado:
+                    if not estilo.es_pelicula(rec, pid) or not estilo.tiene_huella(rec, pid):
+                        return None
+                    su_paleta = estilo.paleta(rec, pid)
+                    como = estilo.describir(rec, pid)
+                    filas = estilo.filas_parecidas(rec, pid, 10)
+            except Exception as error:
+                print("estética:", repr(error))
+                return None
+            piezas = []
+            if su_paleta:
+                piezas.append(panel(ft.Column([
+                    texto("Su estética", 15, peso="semi"),
+                    ft.Container(franja_paleta(su_paleta, 300, 18), border_radius=6,
+                                 clip_behavior=ft.ClipBehavior.HARD_EDGE),
+                    texto(como or "", 13, C["GRIS"])], spacing=8)))
+            fila_est = fila_deslizable("De estética parecida", "Por la luz y el color de sus "
+                                       "fotogramas, el equipo y el estilo",
+                                       [dict(x, pie=x.get("porque")) for x in filas])
+            if fila_est:
+                piezas.append(fila_est)
+            return ft.Column(piezas, spacing=14) if piezas else None
+
         def bloque_saga():
             saga = f.get("saga")
             if not saga:
@@ -1597,15 +1866,203 @@ def main(page: ft.Page):
             lista, url, usuario, clave,
             ft.FilledButton("Conectar", icon=ft.Icons.LINK, on_click=conectar_jf),
             aviso_jf], spacing=10))
+    # ---------- galería de imágenes (TMDb) ----------
+
+    def franja_paleta(paleta, ancho=200, alto=10):
+        """Los colores dominantes de sus fotogramas (cada uno, lo que pesa)."""
+        return ft.Row([ft.Container(width=max(2, round(ancho * parte)), height=alto,
+                                    bgcolor=color) for color, parte in paleta],
+                      spacing=0, tight=True)
+
+    def poster_galeria(pid, url, ancho, alto):
+        """El póster de la ficha: al tocarlo, la galería de fotogramas y carteles."""
+        return ft.Container(
+            ft.Stack([poster(url, ancho, alto, 18),
+                      ft.Container(ft.Icon(ft.Icons.PHOTO_LIBRARY_OUTLINED, size=16,
+                                           color="#FFFFFF"),
+                                   right=8, bottom=8, padding=6, border_radius=10,
+                                   bgcolor="#99000000")], width=ancho, height=alto),
+            on_click=lambda e: abrir_galeria(pid))
+
+    def abrir_galeria(pid, tipo="fotogramas"):
+        """Fotogramas y carteles de TMDb, uno debajo de otro y a todo el ancho.
+        pid negativo: película que solo conocemos por TMDb (-pid es su número allí)."""
+        import al_momento
+        cuerpo = ft.ListView(expand=True, spacing=10, padding=ft.Padding(0, 6, 0, 30))
+        vista_detalle(f"/galeria/{pid}", "Galería", cuerpo)
+        cuerpo.controls = [ft.Container(cargando("Buscando sus mejores imágenes..."),
+                                        padding=ft.Padding(16, 0, 16, 0))]
+        page.update()
+        cache = estado.setdefault("galerias", {})
+        if pid not in cache:
+            try:
+                cache[pid] = ((al_momento.imagenes(pid, tmdb_id=-pid) if pid < 0
+                               else al_momento.imagenes(pid))
+                              or {"fotogramas": [], "carteles": []})
+            except Exception as error:
+                print("galería:", repr(error))
+                cache[pid] = {"fotogramas": [], "carteles": []}
+        datos = cache[pid]
+
+        def pintar_tipo(t):
+            imagenes = datos.get(t) or []
+            cabeza = ft.Container(chips([("fotogramas", f"Fotogramas ({len(datos.get('fotogramas') or [])})"),
+                                         ("carteles", f"Carteles ({len(datos.get('carteles') or [])})")],
+                                        t, pintar_tipo), padding=ft.Padding(16, 0, 16, 4))
+            if not imagenes:
+                cuerpo.controls = [cabeza, ft.Container(explicacion(
+                    "TMDb no tiene imágenes de esta película (o aún no sé cuál es en TMDb)."),
+                    padding=ft.Padding(16, 0, 16, 0))]
+            else:
+                ancho = 780 if t == "fotogramas" else 500
+                cuerpo.controls = [cabeza] + [
+                    ft.Image(src=f"https://image.tmdb.org/t/p/w{ancho}{im['ruta']}",
+                             fit=ft.BoxFit.FIT_WIDTH, border_radius=4 if t == "fotogramas" else 12)
+                    for im in imagenes[:40]]
+            page.update()
+        if not datos.get(tipo) and datos.get("carteles"):
+            tipo = "carteles"
+        pintar_tipo(tipo)
+
+    # ---------- ficha de una película que no está en tu base de datos (TMDb) ----------
+
+    def abrir_ficha_tmdb(tmdb_id):
+        import al_momento
+        rec = estado["rec"]
+        cuerpo = ft.ListView(expand=True, spacing=14, padding=ft.Padding(16, 6, 16, 30))
+        vista_detalle(f"/tmdb/{tmdb_id}", "", cuerpo)
+        cuerpo.controls = [cargando("Buscando la película en TMDb...")]
+        page.update()
+        try:
+            fa = al_momento.fa_de_tmdb(tmdb_id) if rec else None
+        except Exception:
+            fa = None
+        if fa and rec and fa in rec.fichas:
+            cerrar_vista()
+            abrir_ficha(fa)
+            return
+        try:
+            d = al_momento.ficha_tmdb(tmdb_id) or {}
+        except Exception as error:
+            print("ficha TMDb:", repr(error))
+            d = {}
+        if not d:
+            cuerpo.controls = [explicacion("No he podido traer esta película de TMDb. "
+                                           "Comprueba la conexión y vuelve a intentarlo.")]
+            page.update()
+            return
+        estado["titulo_vista"].value = d.get("titulo") or ""
+
+        def pintar_tmdb():
+            datos = " · ".join(str(x) for x in (d.get("anio"), ", ".join(d.get("paises") or [])
+                               or None, f"{d['duracion']} min" if d.get("duracion") else None)
+                               if x)
+            equipo = d.get("equipo") or {}
+            direccion = ", ".join(x["nombre"] for x in equipo.get("Dirección") or [])
+            cabeza = [texto(d.get("titulo") or "", 22, peso="semi"), texto(datos, 13, C["GRIS"]),
+                      texto(direccion, 14)]
+            if d.get("nota") and d.get("votos"):
+                cabeza.append(ft.Row([caja_nota(round(float(d["nota"]), 1)),
+                                      texto(f"TMDb · {d['votos']:,} votos".replace(",", "."),
+                                            12, C["GRIS"])], spacing=8))
+            url = f"https://image.tmdb.org/t/p/w500{d['poster']}" if d.get("poster") else None
+            piezas = [ft.Row([poster_galeria(-tmdb_id, url, 150, 225),
+                              ft.Column(cabeza, spacing=6, expand=True)], spacing=14,
+                             vertical_alignment=ft.CrossAxisAlignment.START)]
+            if modo_sin_fa():
+                piezas.append(panel(ft.Column([texto("Tu nota", 15, peso="semi"),
+                                               votos_sin_fa(tmdb_id, pintar_tmdb)], spacing=12)))
+            elif rec:
+                marcada = rec.marca(-tmdb_id) == "interesa"
+                piezas.append(panel(ft.Column([
+                    texto("Aún no está en tu base de datos: estos son los datos de TMDb. "
+                          "Cuando el ordenador la empareje con FilmAffinity, ya podrás "
+                          "votarla.", 13, C["GRIS"]),
+                    ft.Row([ft.FilledButton(
+                        "En «Me interesan»" if marcada else "Me interesa",
+                        icon=ft.Icons.BOOKMARK if marcada else ft.Icons.BOOKMARK_BORDER,
+                        style=ft.ButtonStyle(bgcolor=C["ACENTO"] if marcada else C["PANEL_ALTO"],
+                                             color=C["SOBRE_ACENTO"] if marcada else C["TEXTO"]),
+                        on_click=lambda e: interesa(not marcada)),
+                        ft.TextButton("Añadir a una lista", icon=ft.Icons.PLAYLIST_ADD,
+                                      style=ft.ButtonStyle(color=C["ACENTO_TEXTO"]),
+                                      on_click=lambda e: elegir_listas(-tmdb_id))],
+                        wrap=True, spacing=8)], spacing=10)))
+            if d.get("sinopsis"):
+                piezas.append(texto(d["sinopsis"], 14))
+            piezas.append(bloque_donde_tmdb())
+            gente = [(rol, equipo.get(rol)) for rol in ("Dirección", "Guion", "Obra original",
+                                                        "Música", "Fotografía") if equipo.get(rol)]
+            if d.get("reparto"):
+                gente.append(("Reparto", d["reparto"]))
+            if gente and rec:
+                filas = [texto("Reparto y equipo", 15, peso="semi")]
+                for rol, lista_g in gente:
+                    filas.append(texto(rol, 12, C["GRIS"]))
+                    filas.append(ft.Row([etiqueta(x["nombre"], lambda e, i=x["id"]:
+                                                  abrir_persona(i), x.get("personaje"))
+                                         for x in lista_g[:12]], spacing=8,
+                                        scroll=ft.ScrollMode.HIDDEN))
+                piezas.append(panel(ft.Column(filas, spacing=6)))
+            if d.get("generos") and rec:
+                piezas.append(panel(ft.Column([
+                    texto("Géneros", 15, peso="semi"),
+                    nube_etiquetas([etiqueta(g, lambda e, g=g: abrir_etiqueta(f"tmdbgen:{g}", g))
+                                    for g in d["generos"]])], spacing=10)))
+            if d.get("recomendadas"):
+                piezas.append(fila_deslizable("Si te gusta, prueba también", None, [
+                    dict(x, id=None, pie=str(x.get("anio") or ""),
+                         poster=f"https://image.tmdb.org/t/p/w342{x['poster']}"
+                         if x.get("poster") else None) for x in d["recomendadas"]]))
+            cuerpo.controls = [x for x in piezas if x is not None]
+            page.update()
+
+        def interesa(si):
+            with candado:
+                if si:
+                    rec.marcar(-tmdb_id, "interesa")
+                else:
+                    rec.quitar_marca(-tmdb_id)
+            sincronizar_en_silencio()
+            pintar_tmdb()
+
+        def bloque_donde_tmdb():
+            import donde_ver
+            try:
+                datos, _ = donde_ver.para_ficha(tmdb_id=tmdb_id)
+            except Exception:
+                return None
+            return panel_donde(datos)
+        pintar_tmdb()
+
+    def panel_donde(datos):
+        """Dónde verla: logos de las plataformas por modalidad."""
+        if not datos:
+            return None
+        filas = [texto("Dónde verla", 15, peso="semi")]
+        for modalidad, provs in datos.items():
+            if modalidad not in ("Suscripción", "Gratis", "Gratis con anuncios"):
+                continue
+            filas.append(ft.Row([texto(modalidad, 12, C["GRIS"], width=90)] + [
+                ft.Image(src=x["logo"], width=34, height=34, border_radius=8,
+                         tooltip=x["nombre"]) if x.get("logo") else
+                texto(x["nombre"], 12) for x in provs[:6]], spacing=8, wrap=True))
+        return panel(ft.Column(filas, spacing=8)) if len(filas) > 1 else None
+
     # ---------- páginas: persona, corriente, maratón, almas gemelas ----------
 
-    def pagina(ruta, titulo, construir):
+    def pagina(ruta, titulo, construir, previo=None):
         """Abre una pantalla con «Un momento...» y la rellena con lo que dé construir()."""
         cuerpo = ft.ListView(expand=True, spacing=14, padding=ft.Padding(16, 6, 16, 30))
         vista_detalle(ruta, titulo, cuerpo)
         cuerpo.controls = [cargando()]
         page.update()
         try:
+            if previo:                   # lo que va por la red, sin bloquear lo demás
+                try:
+                    previo()
+                except Exception as error:
+                    print("página", ruta, "previo:", repr(error))
             with candado:
                 cuerpo.controls = [c for c in construir() if c is not None]
         except Exception as error:
@@ -1642,6 +2099,10 @@ def main(page: ft.Page):
             fila_p = rec.bd.execute("SELECT nombre FROM personas WHERE id = ?",
                                     (persona,)).fetchone()
 
+        def filmografia():           # su filmografía según TMDb (guardada un mes)
+            import al_momento
+            al_momento.filmografia(persona)
+
         def construir():
             g = rec.pagina_persona(persona)
             roles = " · ".join(f"{rol} ({n})" for rol, n in g["roles"])
@@ -1656,8 +2117,11 @@ def main(page: ft.Page):
                 ft.Column([texto(g["nombre"], 20, peso="semi"), texto(roles, 13, C["GRIS"]),
                            texto(resumen_vistas(g), 13, C["GRIS"])], spacing=4, expand=True)],
                 spacing=14)
-            return [cabeza] + lista_y_vistas(g)
-        pagina(f"/persona/{persona}", fila_p[0] if fila_p else "Persona", construir)
+            fuera = fila_deslizable("Más de su filmografía", "Aún no están en tu base de "
+                                    "datos: se abren con los datos de TMDb", g.get("fuera"))
+            return [cabeza] + lista_y_vistas(g) + [fuera]
+        pagina(f"/persona/{persona}", fila_p[0] if fila_p else "Persona", construir,
+               filmografia)
 
     def abrir_etiqueta(eid, nombre=None):
         rec = estado["rec"]
@@ -1872,11 +2336,12 @@ def main(page: ft.Page):
 
     def vista_detalle(ruta, titulo, cuerpo):
         """Una pantalla a pantalla completa (ficha, muro), con flecha para volver."""
+        estado["titulo_vista"] = texto(titulo, 17, peso="semi", max_lines=1,
+                                       overflow=ft.TextOverflow.ELLIPSIS, expand=True)
         arriba = ft.Container(ft.Row([
             ft.IconButton(ft.Icons.ARROW_BACK, icon_color=C["TEXTO"],
                           on_click=lambda e: cerrar_vista()),
-            texto(titulo, 17, peso="semi", max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
-                  expand=True)], spacing=4), padding=ft.Padding(6, 8, 12, 0))
+            estado["titulo_vista"]], spacing=4), padding=ft.Padding(6, 8, 12, 0))
         foto = ft.Screenshot(ft.Container(ft.Column([arriba, cuerpo], spacing=0, expand=True),
                                           bgcolor=C["FONDO"], expand=True), expand=True)
         estado["foto"].append(foto)
@@ -1896,8 +2361,22 @@ def main(page: ft.Page):
 
     # ---------- arranque ----------
 
+    def hay_datos_del_ordenador():
+        """La base de datos trae películas (la copia del PC), no solo tablas vacías (el
+        modo sin FilmAffinity las crea)."""
+        if not config.RUTA_BD.exists():
+            return False
+        import sqlite3
+        bd = sqlite3.connect(config.RUTA_BD, timeout=30)
+        try:
+            return bool(bd.execute("SELECT 1 FROM peliculas LIMIT 1").fetchone())
+        except sqlite3.Error:
+            return False
+        finally:
+            bd.close()
+
     def cargar_recomendador():
-        if config.RUTA_BD.exists():
+        if hay_datos_del_ordenador() and not config.leer("modo") == "sin_fa":
             estado["rec"] = Recomendador()
 
     page.views.clear()
@@ -1918,6 +2397,8 @@ def main(page: ft.Page):
             cargar_recomendador()
         except Exception as error:
             print("recomendador:", repr(error))
+    if modo_sin_fa():
+        poner_secciones(SECCIONES_SIN_FA)
     mostrar()
     if ruta_enlace(page.route):          # abierta desde el QR del ordenador
         pass
