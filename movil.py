@@ -2419,7 +2419,10 @@ def main(page: ft.Page):
     estado["_prueba"] = dict(elegir_tipo=elegir_tipo, elegir_mi_cine=elegir_mi_cine,
                              abrir_persona=abrir_persona, abrir_etiqueta=abrir_etiqueta,
                              abrir_maraton=abrir_maraton, abrir_alma=abrir_alma,
-                             elegir_listas=elegir_listas, abrir_retiradas=abrir_retiradas)
+                             elegir_listas=elegir_listas, abrir_retiradas=abrir_retiradas,
+                             abrir_galeria=abrir_galeria, abrir_ficha_tmdb=abrir_ficha_tmdb,
+                             buscar_tmdb=buscar_tmdb, entrar_sin_fa=entrar_sin_fa,
+                             modo_sin_fa=modo_sin_fa)
     if CAPTURAS:
         en_hilo(recorrido_capturas, page, estado, barra, mostrar, abrir_ficha, abrir_muro,
                 cerrar_vista, campo, al_buscar)
@@ -2441,6 +2444,10 @@ def recorrido_capturas(page, estado, barra, mostrar, abrir_ficha, abrir_muro, ce
             print("captura", nombre, repr(error), flush=True)
 
     try:
+        if estado["rec"] is None and os.environ.get("KINORA_CAPTURAS_TODO"):
+            foto("s0-bienvenida", 6)
+            recorrido_sin_fa(page, estado, barra, mostrar, abrir_ficha, cerrar_vista, foto)
+            return
         foto("1-para-ti", 6)
         for i, nombre in ((1, "2-sugerencias"), (2, "3-buscar"), (3, "4-mi-cine"), (4, "5-yo")):
             barra.selected_index = estado["seccion"] = i
@@ -2506,6 +2513,53 @@ def recorrido_completo(page, estado, barra, mostrar, abrir_ficha, cerrar_vista, 
     foto("14-ficha-listas", 4)
     t["abrir_retiradas"]()
     foto("15-retiradas", 5)
+    cerrar_vista()
+    cerrar_vista()
+    # 1.7.1: galería, TMDb, estética
+    t["abrir_galeria"](pid)
+    foto("16-galeria", 10)
+    cerrar_vista()
+    barra.selected_index = estado["seccion"] = 2
+    mostrar()
+    t["buscar_tmdb"]("Superman", [])
+    foto("17-buscar-tmdb", 6)
+    t["abrir_ficha_tmdb"](1061474)
+    foto("18-ficha-tmdb", 10)
+    cerrar_vista()
+    import estilo
+    con_huella = next((p for p in list(rec.fichas)[:20000] if estilo.es_pelicula(rec, p)
+                       and estilo.tiene_huella(rec, p)), None)
+    if con_huella:
+        abrir_ficha(con_huella)
+        foto("19-ficha-con-estetica", 8)
+        cerrar_vista()
+
+
+def recorrido_sin_fa(page, estado, barra, mostrar, abrir_ficha, cerrar_vista, foto):
+    """Con KINORA_CAPTURAS_TODO y una carpeta vacía: «Empezar sin ordenador», votar 20,
+    Para ti, una ficha de TMDb votando y Mis votos."""
+    import sin_fa
+    t = estado["_prueba"]
+    t["entrar_sin_fa"]()
+    foto("s1-votar", 12)
+    pelis = sin_fa.para_votar(1, [])
+    for i, f in enumerate(pelis[:20]):
+        sin_fa.votar(f["tmdb_id"], 4 + i % 7)
+    print("votadas", min(20, len(pelis)), flush=True)
+    barra.selected_index = estado["seccion"] = 0
+    mostrar()
+    foto("s2-para-ti", 20)
+    t["abrir_ficha_tmdb"](1061474)
+    foto("s3-ficha-tmdb", 10)
+    sin_fa.votar(1061474, 7)
+    cerrar_vista()
+    barra.selected_index = estado["seccion"] = 3
+    mostrar()
+    foto("s4-mis-votos", 6)
+    barra.selected_index = estado["seccion"] = 2
+    mostrar()
+    t["buscar_tmdb"]("Kubrick", [])
+    foto("s5-buscar", 8)
 
 
 if __name__ == "__main__":
