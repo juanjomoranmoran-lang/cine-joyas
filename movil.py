@@ -1389,6 +1389,7 @@ def main(page: ft.Page):
                             viejo, estado["rec"] = estado["rec"], nuevo
                         if viejo:
                             viejo.cerrar()
+                        precalentar(nuevo, 1)
                 aviso((resultado or {}).get("texto") or "Sincronizado.")
             except Exception as error:
                 aviso(str(error) or "No se ha podido sincronizar.")
@@ -2591,6 +2592,26 @@ def main(page: ft.Page):
     def cargar_recomendador():
         if hay_datos_del_ordenador() and not config.leer("modo") == "sin_fa":
             estado["rec"] = Recomendador()
+            precalentar(estado["rec"])
+
+    def precalentar(rec, espera=4):
+        """Lo que la ficha necesita la primera vez (familias, «Te recordará a…», estética)
+        se prepara en segundo plano al poco de abrir: así ninguna ficha espera segundos."""
+        def tarea():
+            time.sleep(espera)
+            import genealogia
+            import estilo
+            import recordar
+            for preparar in (lambda: recordar._cargar(rec), lambda: genealogia.preparar(rec),
+                             lambda: estilo.preparar(rec)):
+                if estado["rec"] is not rec:
+                    return               # se ha cambiado la base de datos entretanto
+                try:
+                    with candado:        # uno a uno: entre medias, la app sigue respondiendo
+                        preparar()
+                except Exception as error:
+                    print("precalentar:", repr(error))
+        en_hilo(tarea)
 
     page.views.clear()
     # En las capturas, la barra de abajo va dentro de la pantalla (para que salga en la foto)
