@@ -819,19 +819,15 @@ def main(page: ft.Page):
             aviso("«Ver en VLC» funciona en el móvil (Android).")
             return
 
-        def al_terminar(vista, posicion, rep, resultado):
-            estado["vlc_respuesta"] = True
-            if vista:
-                pedir_nota(pid, rep)
-            elif posicion and posicion > 60_000:
-                aviso(f"Guardado en Jellyfin: seguirás en {jellyfin.hms(posicion)}.")
+        if not vlc_android.listo():
+            aviso("No se ha podido preparar la conexión con VLC en este móvil.")
+            return
 
         def tarea():
             try:
-                rep = vlc_android.ver(sitio, aviso, al_terminar)
+                rep = vlc_android.ver(sitio, aviso)
                 estado["vlc"] = {"pid": pid, "rep": rep, "hora": time.time(),
                                  "servidor": sitio["servidor"]}
-                estado["vlc_respuesta"] = False
             except vlc_android.SinVLC:
                 aviso("Necesitas VLC: te abro Google Play para instalarlo.")
                 vlc_android.abrir_tienda_vlc(
@@ -859,16 +855,15 @@ def main(page: ft.Page):
             abrir_ficha(pid)
 
     def al_cambiar_ciclo(e):
-        """Al volver a Kinora desde VLC. Si VLC no ha contestado (el móvil no deja recibir
-        su respuesta), y ha pasado casi lo que quedaba de película, se pregunta."""
+        """Al volver a Kinora desde VLC: si ha pasado casi lo que quedaba de película,
+        pregunta si la terminaste (VLC no le cuenta a Kinora hasta dónde llegaste)."""
         if e.state != ft.AppLifecycleState.RESUME or not estado.get("vlc"):
             return
         vlc = estado["vlc"]
 
         def mirar():
-            time.sleep(2)                       # la respuesta de VLC llega a la vez
-            if estado.get("vlc_respuesta") or estado.get("vlc") is not vlc:
-                estado["vlc"] = None
+            time.sleep(1)
+            if estado.get("vlc") is not vlc:
                 return
             rep = vlc["rep"]
             quedaba = (rep["duracion_ms"] - (rep.get("posicion_lanzada") or 0)) / 1000
@@ -1096,8 +1091,7 @@ def main(page: ft.Page):
             pass
     try:
         import vlc_android
-        if vlc_android.disponible():
-            en_hilo(vlc_android.preparar_oyente)
+        vlc_android.inicializar()        # aquí, en el hilo principal (ver vlc_android.py)
     except Exception as error:
         print("vlc_android:", repr(error))
     if CAPTURAS:

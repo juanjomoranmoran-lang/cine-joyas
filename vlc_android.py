@@ -7,11 +7,10 @@ conexión da, si no una calidad fija que quepa), y abre VLC con un «intent» de
   - position: por donde ibas (milisegundos);
   - subtitles_location: los subtítulos que están en un archivo aparte.
 
-Al cerrar VLC, Android le devuelve a Kinora hasta dónde llegaste (extra_position) y Kinora
-se lo cuenta a Jellyfin: así sigues por el mismo punto otro día, aquí, en el ordenador o en
-la app de Jellyfin. Para recibir esa respuesta hace falta engancharse a la actividad de
-Flutter (Flet no lo ofrece): se hace con Pyjnius y reflexión de Java, y si un día falla,
-se cae a lo que VLC recuerda por su cuenta (VLC guarda el punto de lo que reproduce).
+Si lo dejas a medias, VLC recuerda el punto por su cuenta y la próxima vez sigue por ahí.
+Si lo has visto en otro sitio (el ordenador o la app de Jellyfin), Kinora le pasa el punto
+que tiene Jellyfin. Al volver a Kinora tras casi toda la película, pregunta si la terminaste
+para marcarla como vista en Jellyfin y ponerle nota.
 
 Mientras VLC está delante, Android no deja a Kinora ver qué pasa dentro: aquí no se puede
 bajar la calidad a mitad de película como en el ordenador. Por eso la calidad se elige al
@@ -19,18 +18,13 @@ empezar con margen de sobra, y se pide a VLC más colchón de carga.
 """
 import json
 import os
-import threading
-import time
 from pathlib import Path
 
 import jellyfin
 
 PAQUETE_VLC = "org.videolan.vlc"
-CODIGO = 4721                       # el número con el que se reconoce la respuesta de VLC
 RUTA_ULTIMO = Path("datos") / "jellyfin_ultimo.json"
 
-_vivos = []                         # objetos de Java creados desde Python: que no se borren
-_estado = {"oyente": None, "error": None, "pendiente": None, "al_volver": None}
 
 
 def disponible():
@@ -44,108 +38,42 @@ def disponible():
         return False
 
 
-def _actividad():
-    from jnius import autoclass
-    return autoclass(os.environ["MAIN_ACTIVITY_HOST_CLASS_NAME"]).mActivity
+# ---------- clases de Java (se buscan una vez, en el hilo principal) ----------
+#
+# Buscar una clase de la app (FindClass) desde un hilo creado por Python no funciona en
+# Android: el hilo no tiene el cargador de clases de la app y la app se cierra de golpe.
+# Por eso las clases se buscan al arrancar, en el hilo de main(), y luego se usan desde
+# cualquier hilo (llamar a métodos sí se puede).
+#
+# Recibir la respuesta de VLC (hasta dónde llegaste) exigiría engancharse a la actividad
+# de Flutter: se probó con reflexión y cerraba la app, así que no se hace. A cambio, VLC
+# recuerda él solo por dónde ibas, y Kinora pregunta al volver si la terminaste.
+
+_java = {}
 
 
-# ---------- recibir la respuesta de VLC (hasta dónde llegaste) ----------
-
-def preparar_oyente():
-    """Se engancha a la actividad de Flutter para recibir el resultado de VLC. Se llama al
-    arrancar la app; devuelve True si ha quedado listo (se apunta en el registro)."""
-    if _estado["oyente"] is not None:
-        return _estado["oyente"]
+def inicializar():
+    """Llamar una vez desde el hilo principal de la app (main). True si está listo."""
+    if _java:
+        return True
+    if not disponible():
+        return False
     try:
-        from jnius import PythonJavaClass, autoclass, cast, java_method
-
-        class Oyente(PythonJavaClass):
-            __javainterfaces__ = ["io/flutter/plugin/common/PluginRegistry$ActivityResultListener"]
-            __javacontext__ = "app"
-
-            @java_method("(IILandroid/content/Intent;)Z")
-            def onActivityResult(self, codigo, resultado, datos):
-                if codigo != CODIGO:
-                    return False
-                posicion = duracion = -1
-                try:
-                    if datos is not None:
-                        posicion = datos.getLongExtra("extra_position", -1)
-                        duracion = datos.getLongExtra("extra_duration", -1)
-                except Exception as error:
-                    print("vlc resultado:", repr(error))
-                threading.Thread(target=_al_volver_de_vlc, daemon=True,
-                                 args=(resultado, posicion, duracion)).start()
-                return True
-
-        oyente = Oyente()
-
-        class Enchufe(PythonJavaClass):
-            __javainterfaces__ = [
-                "io/flutter/embedding/engine/plugins/FlutterPlugin",
-                "io/flutter/embedding/engine/plugins/activity/ActivityAware"]
-            __javacontext__ = "app"
-
-            @java_method("(Lio/flutter/embedding/engine/plugins/FlutterPlugin$FlutterPluginBinding;)V")
-            def onAttachedToEngine(self, enlace):
-                pass
-
-            @java_method("(Lio/flutter/embedding/engine/plugins/FlutterPlugin$FlutterPluginBinding;)V")
-            def onDetachedFromEngine(self, enlace):
-                pass
-
-            @java_method("(Lio/flutter/embedding/engine/plugins/activity/ActivityPluginBinding;)V")
-            def onAttachedToActivity(self, enlace):
-                enlace.addActivityResultListener(oyente)
-
-            @java_method("(Lio/flutter/embedding/engine/plugins/activity/ActivityPluginBinding;)V")
-            def onReattachedToActivityForConfigChanges(self, enlace):
-                enlace.addActivityResultListener(oyente)
-
-            @java_method("()V")
-            def onDetachedFromActivity(self):
-                pass
-
-            @java_method("()V")
-            def onDetachedFromActivityForConfigChanges(self):
-                pass
-
-        enchufe = Enchufe()
-        _vivos.extend([oyente, enchufe])
-
-        # getFlutterEngine() es «protected» en FlutterActivity: se abre con reflexión
-        Clase = autoclass("java.lang.Class")
-        clase_flutter = Clase.forName("io.flutter.embedding.android.FlutterActivity")
-        metodo = clase_flutter.getDeclaredMethod("getFlutterEngine", [])
-        metodo.setAccessible(True)
-        motor = metodo.invoke(_actividad(), [])
-        if motor is None:
-            raise RuntimeError("sin motor de Flutter")
-        motor = cast("io.flutter.embedding.engine.FlutterEngine", motor)
-        motor.getPlugins().add(enchufe)
-        _estado["oyente"] = True
-        print("vlc_android: oyente de resultados listo", flush=True)
+        from jnius import autoclass
+        _java["actividad"] = autoclass(os.environ["MAIN_ACTIVITY_HOST_CLASS_NAME"]).mActivity
+        _java["Intent"] = autoclass("android.content.Intent")
+        _java["Uri"] = autoclass("android.net.Uri")
+        _java["Bundle"] = autoclass("android.os.Bundle")
+        print("vlc_android: listo", flush=True)
+        return True
     except Exception as error:
-        _estado["oyente"] = False
-        _estado["error"] = repr(error)
-        print("vlc_android: sin oyente de resultados:", repr(error), flush=True)
-    return _estado["oyente"]
+        _java.clear()
+        print("vlc_android: no disponible:", repr(error), flush=True)
+        return False
 
 
-def _al_volver_de_vlc(resultado, posicion, duracion):
-    pendiente, _estado["pendiente"] = _estado["pendiente"], None
-    if not pendiente:
-        return
-    rep, conexion, al_terminar = pendiente["rep"], pendiente["conexion"], pendiente["al_terminar"]
-    vista = False
-    if posicion is not None and posicion >= 0:
-        try:
-            vista = conexion.terminado(rep, posicion, duracion if duracion > 0 else None)
-        except Exception as error:
-            print("vlc terminado:", repr(error))
-        _apuntar_ultimo(rep["item_id"], 0 if vista else posicion)
-    if al_terminar:
-        al_terminar(vista, posicion, rep, resultado)
+def listo():
+    return bool(_java)
 
 
 # ---------- lo último que se lanzó desde este móvil ----------
@@ -172,29 +100,26 @@ class SinVLC(Exception):
     pass
 
 
-def ver(sitio, avisar, al_terminar=None):
+def ver(sitio, avisar):
     """Prepara y abre VLC. sitio: {"servidor": ..., "item": id} (jellyfin.donde_esta).
-    al_terminar(vista, posicion_ms, rep, resultado) al volver de VLC, si llega respuesta.
-    Lanza SinVLC si VLC no está instalado."""
-    from jnius import autoclass
-
+    Devuelve lo preparado (rep). Lanza SinVLC si VLC no está instalado."""
+    if not _java:
+        raise RuntimeError("vlc_android sin inicializar")
     conexion = jellyfin.Conexion(sitio["servidor"])
     avisar("Midiendo tu conexión y preparando la película...")
     rep = conexion.preparar(sitio["item"])
     posicion = rep["posicion_ms"]
     if posicion and rep["duracion_ms"] and posicion >= rep["duracion_ms"] * 0.95:
         posicion = 0
-    if not _estado["oyente"]:
-        # Sin respuesta de VLC, Jellyfin no se entera de dónde lo dejaste aquí: si su punto
-        # es el mismo que se mandó la última vez, el bueno es el que recuerda VLC (no se le
-        # pasa ninguno y VLC sigue por el suyo)
-        if _leer_ultimo().get(rep["item_id"]) == posicion:
-            posicion = None
-    rep["posicion_lanzada"] = posicion
+    # Lo que se ve en el móvil no vuelve a Jellyfin (VLC no se lo cuenta a Kinora): si el
+    # punto de Jellyfin es el mismo que se mandó la última vez desde aquí, el bueno es el
+    # que recuerda VLC, y no se le pasa ninguno para que siga por el suyo. Si es otro (lo
+    # has visto en el ordenador o en la app de Jellyfin), se le pasa ese.
+    if posicion and _leer_ultimo().get(rep["item_id"]) == posicion:
+        posicion = None
+    rep["posicion_lanzada"] = posicion or 0
 
-    Intent = autoclass("android.content.Intent")
-    Uri = autoclass("android.net.Uri")
-    Bundle = autoclass("android.os.Bundle")
+    Intent, Uri, Bundle = _java["Intent"], _java["Uri"], _java["Bundle"]
     intent = Intent(Intent.ACTION_VIEW)
     intent.setPackage(PAQUETE_VLC)
     intent.setDataAndType(Uri.parse(rep["url"]), "video/*")
@@ -202,27 +127,17 @@ def ver(sitio, avisar, al_terminar=None):
     extras.putString("title", rep["titulo"])
     if posicion:
         extras.putLong("position", int(posicion))
-    if rep.get("duracion_ms"):
-        extras.putLong("extra_duration", int(rep["duracion_ms"]))
     if rep["subtitulos"]:
         extras.putString("subtitles_location", rep["subtitulos"][0]["url"])
     intent.putExtras(extras)
-
-    _estado["pendiente"] = {"rep": rep, "conexion": conexion, "al_terminar": al_terminar,
-                            "hora": time.time()}
     try:
-        actividad = _actividad()
-        if _estado["oyente"]:
-            actividad.startActivityForResult(intent, CODIGO)
-        else:
-            actividad.startActivity(intent)
+        _java["actividad"].startActivity(intent)
     except Exception as error:
-        _estado["pendiente"] = None
         if "ActivityNotFound" in repr(error):
             raise SinVLC()
         raise
     conexion.empezado(rep)
-    if posicion is not None:
+    if posicion:
         _apuntar_ultimo(rep["item_id"], posicion)
     return rep
 
