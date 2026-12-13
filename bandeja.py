@@ -1,8 +1,8 @@
 """
-Cine Joyas: icono junto al reloj de Windows mientras se actualiza en segundo plano.
+Kinora: icono junto al reloj de Windows mientras se actualiza en segundo plano.
 
 Lo pone el gestor (gestor_descargas.py en modo continuo) cuando no hay ninguna ventana de
-Cine Joyas abierta: al cerrar la ventana eligiendo «Seguir en segundo plano» o al
+Kinora abierta: al cerrar la ventana eligiendo «Seguir en segundo plano» o al
 arrancar con Windows. Desde su menú se puede volver a abrir la aplicación, pedir una
 revisión o detenerlo del todo. Si pystray no está instalado, no hace nada.
 """
@@ -34,7 +34,7 @@ def _imagen():
 
 
 def abrir_aplicacion():
-    """Abre la ventana de Cine Joyas (el propio ejecutable, o cine_joyas.py con Python)."""
+    """Abre la ventana de Kinora (el propio ejecutable, o cine_joyas.py con Python)."""
     if config.CONGELADA:
         orden = [sys.executable]
     else:
@@ -58,7 +58,7 @@ def iniciar(al_revisar, al_detener, visible=True):
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Detener y cerrar del todo", detener),
     )
-    _icono = pystray.Icon("cine_joyas", _imagen(), _titulo, menu)
+    _icono = pystray.Icon("kinora", _imagen(), _titulo, menu)
 
     def arrancar(icono):
         icono.visible = visible
