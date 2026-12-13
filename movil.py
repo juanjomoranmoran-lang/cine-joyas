@@ -470,6 +470,10 @@ def main(page: ft.Page):
         except Exception as error:
             print("nivel:", repr(error))
         controles.append(panel_nube())
+        try:
+            controles.append(panel_jellyfin())
+        except Exception as error:
+            print("panel jellyfin:", repr(error))
         controles.append(panel(ft.Column([
             texto("Aspecto", 16, peso="semi"),
             ft.SegmentedButton(
@@ -661,6 +665,7 @@ def main(page: ft.Page):
                                                 spacing=8)],
                                         spacing=6, expand=True)],
                              spacing=14, vertical_alignment=ft.CrossAxisAlignment.START)]
+            piezas.append(bloque_vlc)
             piezas.append(panel(ft.Column([texto("Tu nota", 15, peso="semi"),
                                            selector_nota(), fila_marcas()], spacing=12)))
             if f.get("sinopsis"):
@@ -775,10 +780,175 @@ def main(page: ft.Page):
             return fila_deslizable("Te recordará a…", "Por la historia, la forma de contar, "
                                    "la estética o quién la hizo", filas)
 
+        # «Ver en VLC» en cada Jellyfin conectado donde esté (se busca en segundo plano)
+        bloque_vlc = ft.Column(spacing=8)
+
+        def buscar_en_jellyfin():
+            import jellyfin
+            if not jellyfin.puede_reproducir():
+                return
+            try:
+                sitios = jellyfin.donde_esta(f, f.get("jellyfin"))
+            except Exception as error:
+                print("jellyfin donde_esta:", repr(error))
+                return
+            varios = len(jellyfin.servidores()) > 1
+            bloque_vlc.controls = [ft.FilledButton(
+                "Ver en VLC" + (f" · {s['servidor'].get('nombre') or 'Jellyfin'}" if varios
+                                else ""),
+                icon=ft.Icons.PLAY_ARROW, height=48,
+                style=ft.ButtonStyle(bgcolor=C["ACENTO"], color=C["SOBRE_ACENTO"]),
+                on_click=lambda e, s=s: ver_en_vlc(pid, s)) for s in sitios]
+            try:
+                page.update()
+            except Exception:
+                pass
+
         vista_detalle(f"/ficha/{pid}", f["titulo"] or "", cuerpo)
+        en_hilo(buscar_en_jellyfin)
         cuerpo.controls = [cargando()]
         page.update()
         pintar_ficha()
+
+    # ---------- ver en VLC (Jellyfin) ----------
+
+    def ver_en_vlc(pid, sitio):
+        import jellyfin
+        import vlc_android
+        if not vlc_android.disponible():
+            aviso("«Ver en VLC» funciona en el móvil (Android).")
+            return
+
+        def al_terminar(vista, posicion, rep, resultado):
+            estado["vlc_respuesta"] = True
+            if vista:
+                pedir_nota(pid, rep)
+            elif posicion and posicion > 60_000:
+                aviso(f"Guardado en Jellyfin: seguirás en {jellyfin.hms(posicion)}.")
+
+        def tarea():
+            try:
+                rep = vlc_android.ver(sitio, aviso, al_terminar)
+                estado["vlc"] = {"pid": pid, "rep": rep, "hora": time.time(),
+                                 "servidor": sitio["servidor"]}
+                estado["vlc_respuesta"] = False
+            except vlc_android.SinVLC:
+                aviso("Necesitas VLC: te abro Google Play para instalarlo.")
+                vlc_android.abrir_tienda_vlc(
+                    lambda url: page.run_task(ft.UrlLauncher().launch_url, url))
+            except jellyfin.ErrorJellyfin as error:
+                aviso(str(error))
+            except Exception as error:
+                print("ver en vlc:", repr(error))
+                aviso(f"No se ha podido abrir VLC ({error.__class__.__name__}).")
+        en_hilo(tarea)
+
+    def pedir_nota(pid, rep):
+        """Al terminar una película en VLC: ya está vista en Jellyfin; ¿qué nota le das?"""
+        if pid is None or not estado.get("rec"):
+            return
+        try:
+            with candado:
+                tiene = estado["rec"].ficha(pid).get("tu_nota") is not None
+        except Exception:
+            return
+        if tiene:
+            aviso(f"Has terminado «{rep['titulo']}»: marcada como vista en Jellyfin.")
+        else:
+            aviso(f"Has terminado «{rep['titulo']}». ¿Qué nota le das?")
+            abrir_ficha(pid)
+
+    def al_cambiar_ciclo(e):
+        """Al volver a Kinora desde VLC. Si VLC no ha contestado (el móvil no deja recibir
+        su respuesta), y ha pasado casi lo que quedaba de película, se pregunta."""
+        if e.state != ft.AppLifecycleState.RESUME or not estado.get("vlc"):
+            return
+        vlc = estado["vlc"]
+
+        def mirar():
+            time.sleep(2)                       # la respuesta de VLC llega a la vez
+            if estado.get("vlc_respuesta") or estado.get("vlc") is not vlc:
+                estado["vlc"] = None
+                return
+            rep = vlc["rep"]
+            quedaba = (rep["duracion_ms"] - (rep.get("posicion_lanzada") or 0)) / 1000
+            if not rep["duracion_ms"] or time.time() - vlc["hora"] < quedaba * 0.8:
+                return                          # aún a medias: VLC recuerda el punto
+            estado["vlc"] = None
+
+            def si(ev):
+                page.pop_dialog()
+
+                def marcar_vista():
+                    import jellyfin
+                    try:
+                        jellyfin.Conexion(vlc["servidor"]).terminado(
+                            rep, rep["duracion_ms"], rep["duracion_ms"])
+                    except Exception as error:
+                        print("marcar vista:", repr(error))
+                    pedir_nota(vlc["pid"], rep)
+                en_hilo(marcar_vista)
+            page.show_dialog(ft.AlertDialog(
+                title=texto(f"¿Has terminado «{rep['titulo']}»?", 17, peso="semi"),
+                content=texto("La marco como vista en Jellyfin y le pones nota.", 14,
+                              C["GRIS"]),
+                actions=[ft.TextButton("Aún no", on_click=lambda ev: page.pop_dialog()),
+                         ft.FilledButton("Sí, la terminé", on_click=si)]))
+        en_hilo(mirar)
+    page.on_app_lifecycle_state_change = al_cambiar_ciclo
+
+    def panel_jellyfin():
+        """En «Yo»: los Jellyfin donde ver películas en VLC (el tuyo o el de un amigo)."""
+        import jellyfin
+        lista = ft.Column(spacing=6)
+        aviso_jf = texto("", 13, C["GRIS"])
+        url = ft.TextField(label="Dirección", hint_text="http://servidor:8096", dense=True,
+                           text_size=14, keyboard_type=ft.KeyboardType.URL)
+        usuario = ft.TextField(label="Usuario", dense=True, text_size=14)
+        clave = ft.TextField(label="Contraseña", dense=True, text_size=14, password=True,
+                             can_reveal_password=True)
+
+        def pintar_lista():
+            filas = []
+            for s in jellyfin.servidores():
+                quien = f" · {s['usuario']}" if s.get("usuario") else ""
+                filas.append(ft.Row([
+                    ft.Icon(ft.Icons.DNS_OUTLINED, size=18, color=C["ACENTO_TEXTO"]),
+                    texto(f"{s.get('nombre') or s['url']}{quien}", 14, expand=True,
+                          max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.TextButton("Quitar", style=ft.ButtonStyle(color=C["ACENTO_TEXTO"]),
+                                  on_click=lambda e, i=s.get("id"): quitar(i))]))
+            lista.controls = filas
+
+        def quitar(servidor_id):
+            jellyfin.quitar_servidor(servidor_id)
+            pintar_lista()
+            page.update()
+
+        def conectar_jf(e=None):
+            aviso_jf.value = "Conectando..."
+            page.update()
+
+            def tarea():
+                try:
+                    s = jellyfin.iniciar_sesion(url.value, usuario.value, clave.value)
+                    aviso_jf.value = f"Conectado a «{s['nombre']}» como {s['usuario']}."
+                    url.value = usuario.value = clave.value = ""
+                    pintar_lista()
+                except jellyfin.ErrorJellyfin as error:
+                    aviso_jf.value = str(error)
+                page.update()
+            en_hilo(tarea)
+
+        pintar_lista()
+        return panel(ft.Column([
+            texto("Ver en VLC (Jellyfin)", 16, peso="semi"),
+            texto("Conecta tu Jellyfin o el de un amigo que te dé usuario: las películas que "
+                  "estén en él tendrán «Ver en VLC» en su ficha, con subtítulos y siguiendo "
+                  "por donde lo dejaste.", 13, C["GRIS"]),
+            lista, url, usuario, clave,
+            ft.FilledButton("Conectar", icon=ft.Icons.LINK, on_click=conectar_jf),
+            aviso_jf], spacing=10))
 
     def sincronizar_en_silencio():
         """Tras votar o marcar, sube los cambios (si hay Drive conectado) sin molestar."""
@@ -924,6 +1094,12 @@ def main(page: ft.Page):
                 sincronizar()                  # al abrir, trae lo último del ordenador
         except Exception:
             pass
+    try:
+        import vlc_android
+        if vlc_android.disponible():
+            en_hilo(vlc_android.preparar_oyente)
+    except Exception as error:
+        print("vlc_android:", repr(error))
     if CAPTURAS:
         en_hilo(recorrido_capturas, page, estado, barra, mostrar, abrir_ficha, abrir_muro,
                 cerrar_vista, campo, al_buscar)

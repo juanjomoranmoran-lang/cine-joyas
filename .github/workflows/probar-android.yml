@@ -17,12 +17,17 @@ on:
         description: "Etiqueta de la release (p. ej. v1.6.2); vacío = la última"
         required: false
         default: ""
+      ejecucion:
+        description: "O bien: id de una ejecución de «Compilar Android» (prueba su APK de «Artifacts», p. ej. de una rama)"
+        required: false
+        default: ""
   workflow_run:
     workflows: ["Compilar Android"]
     types: [completed]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   emulador:
@@ -40,7 +45,16 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Bajar el APK de la release
+        env:
+          EJECUCION: ${{ github.event.inputs.ejecucion || '' }}
         run: |
+          mkdir -p apk prueba
+          if [ -n "$EJECUCION" ]; then
+            gh run download "$EJECUCION" -R "$GITHUB_REPOSITORY" -n kinora-android -D apk
+            rm -f apk/*android.apk
+            ls -la apk | tee prueba/apk.txt
+            exit 0
+          fi
           if [ -z "$VERSION" ]; then VERSION=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName); fi
           echo "Versión: $VERSION"
           mkdir -p apk prueba
@@ -78,6 +92,7 @@ jobs:
             adb logcat -d > prueba/logcat-completo.txt || true
             PID=$(cat prueba/sigue-viva.txt); grep -E " $PID " prueba/logcat-completo.txt > prueba/logcat-kinora.txt || true
             grep -iE "python|flet|traceback|exception|FATAL|kinora" prueba/logcat-completo.txt | tail -400 > prueba/logcat-errores.txt || true
+            grep -i "vlc_android" prueba/logcat-completo.txt > prueba/vlc-oyente.txt || echo "sin rastro de vlc_android" > prueba/vlc-oyente.txt
 
       - name: Guardar capturas y registro
         if: always()

@@ -70,6 +70,8 @@ exclude = [
 ]
 
 [tool.flet.android]
+# Solo en Android: Pyjnius, para abrir VLC con la película de Jellyfin (vlc_android.py)
+dependencies = ["pyjnius"]
 # Fondo del icono adaptativo. assets/icon_android.png es opaco (crema de la marca, de
 # borde a borde), así que este negro solo se vería si un día el icono fuera transparente
 adaptive_icon_background = "#0B0B0C"
@@ -83,6 +85,10 @@ target_arch = ["arm64-v8a", "x86_64"]
 [tool.flet.android.deep_linking]
 scheme = "kinora"
 host = "enlazar"
+
+# Para que Android deje ver si VLC está instalado y abrirlo («Ver en VLC»)
+[tool.flet.android.queries]
+packages = ["org.videolan.vlc"]
 
 # INTERNET ya va por defecto en flet build; se deja escrito para que se vea
 [tool.flet.android.permission]
