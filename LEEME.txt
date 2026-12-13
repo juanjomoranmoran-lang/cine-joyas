@@ -1,8 +1,10 @@
-﻿CINE JOYAS - recomendador de cine para usuarios de FilmAffinity
-===============================================================
+﻿KINORA - recomendador de cine para usuarios de FilmAffinity
+===========================================================
+(antes se llamaba «Cine Joyas»)
 
 CÓMO SE USA
-1. Abre «Cine Joyas.exe».
+1. Abre «Kinora.exe». («Cine Joyas.exe» es una copia del mismo programa, para
+   los accesos directos y las actualizaciones de antes del cambio de nombre.)
    Si Windows avisa de «editor desconocido»: Más información > Ejecutar de todas formas.
 2. La primera vez, pulsa «Conectar con FilmAffinity» e inicia sesión en la
    ventanita que se abre (el programa no ve tu contraseña). Al entrar, lee tus

@@ -1,11 +1,12 @@
-# Cine Joyas: publica una versión nueva en GitHub.
+# Kinora: publica una versión nueva en GitHub.
 #
 # Cómo se usa: sube config.VERSION (por ejemplo a 1.2.0), haz commit en main y crea la
 # etiqueta con ese número:
 #     git tag v1.2.0
 #     git push origin main v1.2.0
 # GitHub construye el ejecutable de Windows (construir.ps1) y lo publica en «Releases»
-# como CineJoyas-1.2.0-windows-portable.zip. Las copias de Cine Joyas ya instaladas lo
+# como Kinora-1.2.0-windows-portable.zip. Las copias ya instaladas (también las de antes,
+# cuando se llamaba Cine Joyas) lo
 # ven al abrirse (actualizar.py) y se actualizan solas.
 #
 # Claves opcionales (Settings > Secrets and variables > Actions): TMDB_TOKEN,
@@ -88,5 +89,5 @@ jobs:
         if: env.CON_CLAVES == 'true' && !startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@v4
         with:
-          name: cine-joyas-windows
+          name: kinora-windows
           path: dist/*-windows-portable.zip

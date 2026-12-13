@@ -18,7 +18,8 @@ import config
 
 PUERTO = 47231                       # el mismo que PUERTO_CERROJO del gestor
 SALIDA = config.CARPETA_APP / "datos" / "salida_gestor.txt"
-NOMBRE_INICIO = "Cine Joyas (actualizar).vbs"
+NOMBRE_INICIO = "Cine Joyas (actualizar).vbs"   # se mantiene el nombre de antes: es el que
+                                                 # ya tienen en Inicio quienes lo activaron
 
 
 def orden(texto, espera=2.0):
@@ -105,7 +106,7 @@ def poner_con_windows(activar):
         return
     linea = " ".join(f'""{parte}""' if " " in parte or "\\" in parte else parte
                      for parte in config.comando("gestor_descargas", "continuo", "oculto"))
-    texto = ("' Cine Joyas: mantiene tus recomendaciones al día al encender el equipo.\r\n"
+    texto = ("' Kinora: mantiene tus recomendaciones al día al encender el equipo.\r\n"
              "' Para quitarlo, desactívalo en Ajustes (o borra este archivo).\r\n"
              'Set sh = CreateObject("WScript.Shell")\r\n'
              f'sh.CurrentDirectory = "{config.CARPETA_APP}"\r\n'

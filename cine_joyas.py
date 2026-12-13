@@ -1,11 +1,11 @@
 """
-Cine Joyas: punto de entrada.
+Kinora: punto de entrada.
 
     python cine_joyas.py                          -> abre la ventana
     python cine_joyas.py --script gestor_descargas -> lanza un script (lo usa la propia
                                                       aplicación cuando va empaquetada)
 
-Es también el programa que se empaqueta en «Cine Joyas.exe» (ver construir.ps1).
+Es también el programa que se empaqueta en «Kinora.exe» (ver construir.ps1).
 """
 import os
 import runpy
@@ -38,6 +38,16 @@ def main():
             traceback.print_exc()
             sys.exit(1)
         return
+
+    if config.CONGELADA:
+        # El acceso de Inicio de Windows apunta a un ejecutable concreto: si se creó con
+        # el de antes («Cine Joyas.exe»), se rehace con el que está abierto ahora
+        try:
+            import segundo_plano
+            if segundo_plano.con_windows():
+                segundo_plano.poner_con_windows(True)
+        except OSError:
+            pass
 
     import flet as ft
     import ventana

@@ -1,12 +1,19 @@
 """
-Cine Joyas: actualizaciones automáticas desde las versiones publicadas en GitHub.
+Kinora: actualizaciones automáticas desde las versiones publicadas en GitHub.
 
 Al abrir la ventana (una vez al día como mucho) pregunta a GitHub cuál es la última
 versión publicada. Si hay una más nueva, la ventana lo avisa; al aceptar, se descarga el
-zip portable, se cierra Cine Joyas, se copian los archivos nuevos encima (tus datos, en
+zip portable, se cierra Kinora, se copian los archivos nuevos encima (tus datos, en
 la carpeta datos\\, no se tocan) y se vuelve a abrir.
 
-Solo funciona en el ejecutable (Cine Joyas.exe). Con Python, se actualiza con git.
+Solo funciona en el ejecutable (Kinora.exe). Con Python, se actualiza con git.
+
+Antes de llamarse Kinora, la app era «Cine Joyas»: su ejecutable era «Cine Joyas.exe» y
+su zip CineJoyas-<versión>-windows-portable.zip. Para no dejar atrás a nadie:
+- el paquete nuevo lleva también una copia idéntica de Kinora.exe llamada «Cine Joyas.exe»,
+  que es lo que buscan y vuelven a abrir las copias 1.5.0 y anteriores al actualizarse
+  (y lo que abren los accesos directos antiguos);
+- esta versión acepta los dos nombres de zip y de ejecutable.
 A GitHub solo se le pregunta por la última versión: no se envía nada tuyo.
 
 Uso en la consola:
@@ -27,7 +34,8 @@ import config
 REPOSITORIO = "juanjomoranmoran-lang/cine-joyas"
 API = f"https://api.github.com/repos/{REPOSITORIO}/releases/latest"
 SUFIJO_ZIP = "-windows-portable.zip"
-EXE = "Cine Joyas.exe"
+EXE = "Kinora.exe"
+EXE_ANTIGUO = "Cine Joyas.exe"      # el nombre de antes (ver arriba)
 CARPETA = config.CARPETA_APP / "datos" / "actualizacion"
 
 
@@ -62,7 +70,7 @@ def comprobar(forzar=False):
     try:
         r = requests.get(API, timeout=15, headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": f"CineJoyas/{config.VERSION}"})
+            "User-Agent": f"Kinora/{config.VERSION}"})
     except requests.RequestException as error:
         raise ErrorActualizacion(f"No he podido preguntar a GitHub ({error}).")
     if r.status_code == 404:
@@ -74,8 +82,10 @@ def comprobar(forzar=False):
     version = (datos.get("tag_name") or "").lstrip("vV")
     if not version or not es_mas_nueva(version):
         return None
-    zip_ = next((a for a in datos.get("assets", [])
-                 if a.get("name", "").endswith(SUFIJO_ZIP)), None)
+    zips = [a for a in datos.get("assets", []) if a.get("name", "").endswith(SUFIJO_ZIP)]
+    # Kinora-<versión>-... (nuevo) antes que CineJoyas-<versión>-... (antiguo)
+    zips.sort(key=lambda a: not a.get("name", "").lower().startswith("kinora"))
+    zip_ = zips[0] if zips else None
     if not zip_:
         return None
     return {"version": version, "notas": (datos.get("body") or "").strip(),
@@ -87,10 +97,10 @@ def descargar(info, avisar=lambda texto, fraccion=None: None):
     if CARPETA.exists():
         shutil.rmtree(CARPETA, ignore_errors=True)
     CARPETA.mkdir(parents=True)
-    archivo = CARPETA / f"CineJoyas-{info['version']}.zip"
+    archivo = CARPETA / f"Kinora-{info['version']}.zip"
     try:
         with requests.get(info["url"], stream=True, timeout=30,
-                          headers={"User-Agent": f"CineJoyas/{config.VERSION}"}) as r:
+                          headers={"User-Agent": f"Kinora/{config.VERSION}"}) as r:
             r.raise_for_status()
             total = int(r.headers.get("Content-Length") or info.get("tamano") or 0)
             hecho = 0
@@ -111,22 +121,26 @@ def descargar(info, avisar=lambda texto, fraccion=None: None):
     except zipfile.BadZipFile:
         raise ErrorActualizacion("El archivo descargado está dañado.")
     archivo.unlink(missing_ok=True)
-    for exe in destino.rglob(EXE):
-        return exe.parent
-    raise ErrorActualizacion("El paquete descargado no trae «Cine Joyas.exe».")
+    for nombre in (EXE, EXE_ANTIGUO):
+        for exe in destino.rglob(nombre):
+            return exe.parent
+    raise ErrorActualizacion("El paquete descargado no trae «Kinora.exe».")
 
 
 def instalar(carpeta_nueva):
-    """Deja preparado el relevo: un pequeño guion que espera a que se cierre Cine Joyas,
+    """Deja preparado el relevo: un pequeño guion que espera a que se cierre Kinora,
     copia los archivos nuevos encima y la vuelve a abrir. Después hay que cerrar la app."""
     if not puede_instalar():
         raise ErrorActualizacion("Solo el ejecutable de Windows se actualiza solo.")
     destino = config.CARPETA_APP
     pid = os.getpid()
-    guion = Path(tempfile.gettempdir()) / "cine_joyas_actualizar.cmd"
+    guion = Path(tempfile.gettempdir()) / "kinora_actualizar.cmd"
+    # Se vuelve a abrir Kinora.exe si el paquete lo trae; si no (un paquete antiguo),
+    # el ejecutable de antes
+    nuevo = EXE if (Path(carpeta_nueva) / EXE).exists() else EXE_ANTIGUO
     guion.write_text(f"""@echo off
 chcp 65001 >nul
-rem Cine Joyas: termina la actualización cuando la ventana se ha cerrado
+rem Kinora: termina la actualización cuando la ventana se ha cerrado
 set /a vueltas=0
 :espera
 tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul
@@ -136,7 +150,7 @@ if not errorlevel 1 (
 )
 ping -n 3 127.0.0.1 >nul
 robocopy "{carpeta_nueva}" "{destino}" /E /R:20 /W:1 /NFL /NDL /NJH /NJS /NP >nul
-start "" "{destino / EXE}"
+start "" "{destino / nuevo}"
 rmdir /s /q "{CARPETA}" >nul 2>&1
 del "%~f0"
 """, encoding="utf-8")

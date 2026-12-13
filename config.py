@@ -39,7 +39,10 @@ def comando(script, *argumentos):
     """Orden para lanzar uno de los scripts (gestor_descargas, wikidata...) como proceso
     aparte: con Python, «python -u script.py»; empaquetada, el propio ejecutable."""
     if CONGELADA:
-        return [sys.executable, "--script", script, *argumentos]
+        # Kinora.exe si está (aunque se haya abierto la copia «Cine Joyas.exe» de antes del
+        # cambio de nombre: son el mismo programa)
+        exe = Path(sys.executable).with_name("Kinora.exe")
+        return [str(exe if exe.exists() else sys.executable), "--script", script, *argumentos]
     return [sys.executable, "-u", str(CARPETA_APP / f"{script}.py"), *argumentos]
 
 URL_ALMAS = "https://www.filmaffinity.com/es/soulmates.php"

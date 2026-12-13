@@ -1,18 +1,21 @@
-﻿# Cine Joyas: prepara la versión portable para Windows.
+﻿# Kinora: prepara la versión portable para Windows.
 #
 # Uso (en PowerShell, dentro de la carpeta del proyecto y con el entorno activado):
 #     .\.venv\Scripts\Activate.ps1
 #     .\construir.ps1
 #
-# Resultado: dist\CineJoyas-<versión>-windows-portable.zip, listo para subir a GitHub.
-# Dentro va la carpeta «Cine Joyas» con «Cine Joyas.exe»: se descomprime y se abre, sin
+# Resultado: dist\Kinora-<versión>-windows-portable.zip, listo para subir a GitHub.
+# Dentro va la carpeta «Kinora» con «Kinora.exe»: se descomprime y se abre, sin
 # instalar Python. Tus datos (datos\, .env, cache\) NO se incluyen nunca.
+# Lleva también «Cine Joyas.exe», una copia idéntica de Kinora.exe: es el ejecutable que
+# buscan las copias 1.5.0 y anteriores al actualizarse solas (y el de los accesos directos
+# antiguos). No lo quites mientras quede alguien con una versión de antes de Kinora.
 
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 $version = (python -c "import config; print(config.VERSION)").Trim()
-Write-Host "Construyendo Cine Joyas $version..." -ForegroundColor Cyan
+Write-Host "Construyendo Kinora $version..." -ForegroundColor Cyan
 
 python -m pip install --quiet --upgrade pyinstaller pillow pywebview pystray
 if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar PyInstaller." }
@@ -42,10 +45,11 @@ if ($token -or $googleId) {
     Remove-Item -Force clave_incluida.py -ErrorAction SilentlyContinue
 }
 
-# Si has usado el ejecutable de dist\Cine Joyas, ahí están tus datos (votos, sesión de
-# FilmAffinity, copia de Google...): se apartan antes de limpiar y se devuelven al final.
-# Si Cine Joyas está abierto (o su gestor sigue descargando), esto falla sin borrar nada.
-$anterior = "dist\Cine Joyas"
+# Si has usado el ejecutable de dist\Kinora (o el de dist\Cine Joyas, de antes del cambio
+# de nombre), ahí están tus datos (votos, sesión de FilmAffinity, copia de Google...): se
+# apartan antes de limpiar y se devuelven al final, ya en dist\Kinora.
+# Si Kinora está abierta (o su gestor sigue descargando), esto falla sin borrar nada.
+$anterior = if (Test-Path "dist\Kinora") { "dist\Kinora" } else { "dist\Cine Joyas" }
 $apartados = "datos_de_dist_apartados"
 $privados = @("datos", ".env", "cache", "estado_gestor.json", "registro_gestor.csv")
 if (Test-Path $apartados) {
@@ -53,8 +57,8 @@ if (Test-Path $apartados) {
 }
 $hayPrivados = $privados | Where-Object { Test-Path "$anterior\$_" }
 if ($hayPrivados) {
-    if (Get-Process -Name "Cine Joyas" -ErrorAction SilentlyContinue) {
-        throw "Cine Joyas está abierto (o su gestor sigue descargando). Ciérralo del todo (también el icono junto al reloj) y vuelve a construir."
+    if (Get-Process -Name "Kinora", "Cine Joyas" -ErrorAction SilentlyContinue) {
+        throw "Kinora está abierta (o su gestor sigue descargando). Ciérrala del todo (también el icono junto al reloj) y vuelve a construir."
     }
     New-Item -ItemType Directory $apartados | Out-Null
     foreach ($p in $hayPrivados) { Move-Item "$anterior\$p" $apartados }
@@ -76,13 +80,13 @@ if ($token -or $googleId) { $scripts += "clave_incluida" }
 # error (si la salida se redirige a un archivo) y cortaría aquí sin devolver tus datos
 $ErrorActionPreference = "Continue"
 flet pack cine_joyas.py `
-    --name "Cine Joyas" `
+    --name "Kinora" `
     --onedir `
     --icon icono.ico `
-    --product-name "Cine Joyas" `
+    --product-name "Kinora" `
     --product-version $version `
     --file-version "$version.0" `
-    --file-description "Cine Joyas: recomendador de cine para FilmAffinity" `
+    --file-description "Kinora: recomendador de cine para FilmAffinity" `
     --company-name "Juan José Morán Morán" `
     --copyright "© 2026 Juan José Morán Morán. Licencia MIT." `
     --hidden-import $scripts `
@@ -95,8 +99,10 @@ if ($resultado -ne 0) {
     throw "flet pack ha fallado."
 }
 
-$carpeta = "dist\Cine Joyas"
-if (-not (Test-Path "$carpeta\Cine Joyas.exe")) { throw "No encuentro $carpeta\Cine Joyas.exe" }
+$carpeta = "dist\Kinora"
+if (-not (Test-Path "$carpeta\Kinora.exe")) { throw "No encuentro $carpeta\Kinora.exe" }
+# Copia con el nombre de antes, para las actualizaciones desde la 1.5.0 (ver arriba)
+Copy-Item "$carpeta\Kinora.exe" "$carpeta\Cine Joyas.exe"
 
 # Archivos que van junto al ejecutable
 Copy-Item traducciones.csv, icono.ico, tmdb_logo.png, LEEME.txt, LICENSE $carpeta
@@ -112,7 +118,7 @@ foreach ($privado in @(".env", "datos", "cache", "almas.txt", "estado_gestor.jso
 # Comprimir. Se usa el compresor de .NET, que no falla si el antivirus está analizando
 # algún archivo recién creado; aun así, se reintenta unas veces.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = "dist\CineJoyas-$version-windows-portable.zip"
+$zip = "dist\Kinora-$version-windows-portable.zip"
 $rutaZip = Join-Path $PSScriptRoot $zip
 $rutaCarpeta = Join-Path $PSScriptRoot $carpeta
 for ($intento = 1; $intento -le 5; $intento++) {
@@ -136,4 +142,4 @@ if (Test-Path $apartados) {
 $megas = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 Write-Host ""
 Write-Host "Listo: $zip ($megas MB)" -ForegroundColor Green
-Write-Host "Pruébalo: descomprímelo en otra carpeta y abre «Cine Joyas.exe»."
+Write-Host "Pruébalo: descomprímelo en otra carpeta y abre «Kinora.exe»."

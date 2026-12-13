@@ -4364,10 +4364,10 @@ def main(page: ft.Page):
                           max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)
     sync_pct = ft.Text("", color=AZUL, size=13, weight=ft.FontWeight.BOLD)
     sync_texto = ft.Text("", color=GRIS, size=12, max_lines=1,
-                         overflow=ft.TextOverflow.ELLIPSIS, width=340)
-    sync_barra = ft.ProgressBar(width=340, height=7, color=NARANJA, bgcolor=PISTA,
+                         overflow=ft.TextOverflow.ELLIPSIS, width=260)
+    sync_barra = ft.ProgressBar(width=260, height=7, color=NARANJA, bgcolor=PISTA,
                                 border_radius=4, visible=False)
-    sync_cabeza = ft.Row([ft.Container(sync_titulo, expand=True), sync_pct], width=340,
+    sync_cabeza = ft.Row([ft.Container(sync_titulo, expand=True), sync_pct], width=260,
                          spacing=8, visible=False)
     sync_estado = ft.Row([
         sync_rueda,
@@ -5834,7 +5834,7 @@ def main(page: ft.Page):
 
     buscador = ft.TextField(
         hint_text="Buscar título, director o actor...", prefix_icon=ft.Icons.SEARCH,
-        width=340, dense=True, text_size=14, border_radius=22, bgcolor=PANEL_ALTO,
+        width=300, dense=True, text_size=14, border_radius=22, bgcolor=PANEL_ALTO,
         border_color="#00000000", focused_border_color=FOCO, cursor_color=AZUL, color=TEXTO,
         content_padding=ft.Padding(14, 10, 14, 10),
         on_change=lambda e: al_escribir(e.control.value),
