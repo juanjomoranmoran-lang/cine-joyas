@@ -83,6 +83,7 @@ jobs:
             printf '#!/bin/sh\nadb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1\nadb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1\nif adb shell cat /sdcard/u.xml | grep -qi "responding"; then adb shell input keyevent KEYCODE_BACK; fi\n' > quitar.sh && chmod +x quitar.sh
             sleep 30; ./quitar.sh
             adb install -r apk/*.apk 2>&1 | tee prueba/instalar.txt
+            adb shell pm grant com.kinora.app android.permission.POST_NOTIFICATIONS || true
             adb logcat -c
             adb shell monkey -p com.kinora.app -c android.intent.category.LAUNCHER 1
             sleep 45; ./quitar.sh; sleep 3
@@ -98,6 +99,12 @@ jobs:
             ./tocar.sh "Enlace de tu perfil" "" prueba/u-11.xml && sleep 2 && adb shell input text 822686 && sleep 1 && adb shell input keyevent 66; sleep 4; ./tocar.sh "Empezar" exacto || true; sleep 20; adb exec-out screencap -p > prueba/12-preparando.png
             ./tocar.sh "Entrar en FilmAffinity" "" prueba/u-12.xml; sleep 25; adb exec-out screencap -p > prueba/13-entrar-fa.png
             ./tocar.sh "zzz-solo-volcado" "" prueba/u-13.xml || true
+            adb shell input keyevent KEYCODE_BACK; sleep 5; adb exec-out screencap -p > prueba/14-tras-volver.png
+            adb shell input keyevent KEYCODE_HOME; sleep 25; adb shell dumpsys activity services com.kinora.app > prueba/servicios.txt 2>&1; adb shell dumpsys notification --noredact > prueba/notificaciones-todas.txt 2>&1; grep -i -B2 -A12 "pkg=com.kinora.app" prueba/notificaciones-todas.txt > prueba/notificacion-kinora.txt || echo "sin notificación de Kinora" > prueba/notificacion-kinora.txt
+            adb shell cmd statusbar expand-notifications; sleep 4; adb exec-out screencap -p > prueba/15-notificacion.png; adb shell cmd statusbar collapse; sleep 2
+            sleep 30; adb shell pidof com.kinora.app > prueba/viva-en-segundo-plano.txt || echo "LA APP SE HA CERRADO EN SEGUNDO PLANO" > prueba/viva-en-segundo-plano.txt
+            echo "== servicio"; grep -iE "ServiceRecord|isForeground|foregroundId" prueba/servicios.txt | head; echo "== notificación"; head -20 prueba/notificacion-kinora.txt; echo "== en segundo plano"; cat prueba/viva-en-segundo-plano.txt
+            adb shell monkey -p com.kinora.app -c android.intent.category.LAUNCHER 1; sleep 8
             adb shell pidof com.kinora.app > prueba/sigue-viva.txt || echo "LA APP SE HA CERRADO" > prueba/sigue-viva.txt
             adb logcat -d > prueba/logcat-completo.txt || true
             PID=$(cat prueba/sigue-viva.txt); grep -E " $PID " prueba/logcat-completo.txt > prueba/logcat-kinora.txt || true
