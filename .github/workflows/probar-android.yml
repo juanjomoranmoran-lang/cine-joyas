@@ -96,7 +96,7 @@ jobs:
             adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 1; sleep 8; adb exec-out screencap -p > prueba/10-girada.png; adb shell settings put system user_rotation 0; sleep 4
             cp .github/scripts/tocar.sh . && chmod +x tocar.sh
             W=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f1); H=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1 | cut -dx -f2); ./quitar.sh; adb shell input tap $((W / 10)) $((H - H / 11)); sleep 5; adb shell input swipe $((W / 2)) $((H * 3 / 4)) $((W / 2)) $((H / 4)) 400; sleep 3; adb exec-out screencap -p > prueba/11-bienvenida-abajo.png
-            ./tocar.sh "Enlace de tu perfil" "" prueba/u-11.xml && sleep 2 && adb shell input text 822686 && sleep 1 && adb shell input keyevent 66; sleep 4; ./tocar.sh "Empezar" exacto || true; sleep 20; adb exec-out screencap -p > prueba/12-preparando.png
+            ./tocar.sh "Empezar" encima prueba/u-11.xml && sleep 2 && adb shell input text 822686 && sleep 1 && adb shell input keyevent 66; sleep 4; ./tocar.sh "Empezar" exacto || true; sleep 20; adb exec-out screencap -p > prueba/12-preparando.png
             ./tocar.sh "Entrar en FilmAffinity" "" prueba/u-12.xml; sleep 25; adb exec-out screencap -p > prueba/13-entrar-fa.png
             ./tocar.sh "zzz-solo-volcado" "" prueba/u-13.xml || true
             adb shell input keyevent KEYCODE_BACK; sleep 5; adb exec-out screencap -p > prueba/14-tras-volver.png
