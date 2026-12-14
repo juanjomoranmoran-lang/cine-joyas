@@ -128,41 +128,23 @@ jobs:
       - name: Construir el APK
         if: env.CON_CLAVES == 'true'
         run: |
-          # 1) flet build genera el proyecto de Flutter (build/flutter). Con
-          #    flet-android-notifications su primera compilación falla a propósito de Gradle
-          #    («requires core library desugaring»): da igual, lo que interesa es el proyecto.
-          flet build apk . --yes --verbose \
+          # Segundo plano (fondo_movil.py): flet build no declara el servicio en primer plano
+          # de flet-android-notifications ni activa el desugaring que pide su plugin. Este
+          # envoltorio de flet build los añade al proyecto generado justo antes de compilar.
+          python -m pip install "flet-android-notifications==0.13.0"
+          python .github/scripts/flet_build_parcheado.py build apk . --yes --verbose \
             --module-name movil \
             --build-version "$VERSION" \
-            --build-number "$NUMERO" || echo "::notice::flet build ha fallado (esperado: falta el desugaring); sigo con el proyecto generado"
-          test -f build/flutter/android/app/src/main/AndroidManifest.xml \
-            || { echo "::error::flet build no ha generado el proyecto de Flutter"; exit 1; }
-          # 2) Segundo plano (fondo_movil.py): el servicio en primer plano en el manifiesto y
-          #    el desugaring en Gradle, con el parche de flet-android-notifications
-          python -m pip install "flet-android-notifications==0.13.0"
-          flet-android-notifications-patch --project-root build/flutter \
-            --foreground-service-type specialUse \
-            --foreground-service-subtype "Lee a ritmo lento los votos de cine del usuario en FilmAffinity mientras la app está cerrada"
+            --build-number "$NUMERO"
           grep -q "ForegroundService" build/flutter/android/app/src/main/AndroidManifest.xml \
             || { echo "::error::El manifiesto no lleva el servicio en primer plano"; exit 1; }
-          grep -n "esugar" build/flutter/android/app/build.gradle.kts || true
-          grep -n -i "signing\|FLET_ANDROID" build/flutter/android/app/build.gradle.kts | head -20 || true
-          # 3) Se compila ya con Flutter directamente (otro flet build reharía el proyecto y
-          #    quitaría el parche), con los mismos argumentos que usa flet
-          FLUTTER=$(ls -d "$HOME"/flutter/*/bin | tail -n 1)/flutter
-          (cd build/flutter && "$FLUTTER" build apk --split-per-abi \
-            --target-platform android-arm64,android-x64 \
-            --build-number "$NUMERO" --build-name "$VERSION" \
-            --no-version-check --suppress-analytics)
-          mkdir -p build/apk
-          cp build/flutter/build/app/outputs/flutter-apk/app-*-release.apk build/apk/
           # El APK final lleva el servicio y la firma buena
           AAPT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)
-          "$AAPT/aapt" dump xmltree build/apk/app-arm64-v8a-release.apk AndroidManifest.xml > manifiesto.txt
+          "$AAPT/aapt" dump xmltree $(find build/apk -maxdepth 1 -name "*arm64*.apk" | head -n 1) AndroidManifest.xml > manifiesto.txt
           grep -A3 "ForegroundService" manifiesto.txt | head -8
           grep -q "ForegroundService" manifiesto.txt \
             || { echo "::error::El APK no lleva el servicio en primer plano"; exit 1; }
-          "$AAPT/apksigner" verify --print-certs build/apk/app-arm64-v8a-release.apk | grep -i "SHA-256" | head -2
+          "$AAPT/apksigner" verify --print-certs $(find build/apk -maxdepth 1 -name "*arm64*.apk" | head -n 1) | grep -i "SHA-256" | head -2
           # Un nombre que diga qué es, como el zip de Windows
           ls -la build/apk || true
           movil=$(find build/apk -maxdepth 1 -name "*arm64*.apk" | head -n 1)
