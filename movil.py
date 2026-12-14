@@ -465,7 +465,10 @@ def main(page: ft.Page):
             [para_ti_sf, votar_sf, buscar, mis_votos_sf, yo_sf][estado["seccion"]]()
             return
         if estado["rec"] is None:
-            pantalla_sin_datos()
+            if motor_autonomo():
+                pantalla_espera()
+            else:
+                pantalla_sin_datos()
             return
         i = estado["seccion"]
         estado["turno"] += 1
@@ -562,7 +565,15 @@ def main(page: ft.Page):
         pintar(cabeza + [cargando()])
         with candado:
             recos = rec.recomendar(opciones_actuales(), cuantas=300)
-        if not recos:
+        if not recos and motor_autonomo() and not any(
+                estado["filtros"][k] for k in ("joyas", "gratis", "hoy", "decada")):
+            # Recién empezado sin ordenador: aún llegan películas candidatas
+            import motor_movil
+            cabeza.append(explicacion(
+                "Ya tengo tus votos y estoy reuniendo películas para proponerte (de TMDb, "
+                "de las corrientes de cine y de las fichas de lo que has visto). Vuelve en "
+                "un rato. Ahora mismo: " + texto_motor(motor_movil.situacion())))
+        elif not recos:
             cabeza.append(explicacion("Con estos filtros no me queda nada que proponerte. "
                                       "Prueba a quitar alguno."))
         pintar(cabeza + [tarjeta_grande(r) for r in recos[:POR_TANDA]],
@@ -1204,6 +1215,10 @@ def main(page: ft.Page):
                 spacing=6)))
         except Exception as error:
             print("nivel:", repr(error))
+        try:
+            controles.append(panel_motor())
+        except Exception as error:
+            print("panel motor:", repr(error))
         controles.append(panel_nube())
         try:
             controles.append(panel_jellyfin())
@@ -1262,7 +1277,7 @@ def main(page: ft.Page):
 
     # ---------- sincronización con el PC (Google Drive) ----------
 
-    def panel_nube():
+    def panel_nube(dentro=False):
         estado_txt = texto("", 13, C["GRIS"])
         botones = ft.Row(spacing=10, wrap=True)
         try:
@@ -1283,6 +1298,12 @@ def main(page: ft.Page):
                 estado_txt.value = (f"Conectado a Google Drive{f' como {cuenta}' if cuenta else ''}"
                                     ". Tus votos y marcas viajan al ordenador, y él los pasa "
                                     "a FilmAffinity.")
+                if motor_autonomo():
+                    estado_txt.value = (
+                        f"Conectado a Google Drive{f' como {cuenta}' if cuenta else ''}. "
+                        "Este móvil no depende del ordenador: Drive guarda una copia de "
+                        "seguridad de todo una vez al día y, si usas Kinora en otro equipo, "
+                        "le pasa tus votos y marcas.")
                 botones.controls = [ft.FilledButton("Sincronizar ahora", icon=ft.Icons.SYNC,
                                                     on_click=lambda e: sincronizar())]
             else:
@@ -1295,10 +1316,22 @@ def main(page: ft.Page):
                                   on_click=lambda e: pedir_codigo())]
                 estado_txt.value += (" O, en Kinora del ordenador, Copia en Google Drive > "
                                      "«Enlazar el móvil (QR)», y apunta la cámara al código.")
+                if motor_autonomo():
+                    estado_txt.value = ("Conecta tu Google Drive y guardo ahí una copia de "
+                                        "seguridad de todo una vez al día: si cambias de móvil, "
+                                        "la recuperas.")
+                    botones.controls = botones.controls[:1]
+                if dentro:
+                    estado_txt.value = ("Otra forma: en Kinora del ordenador, Copia en Google "
+                                        "Drive > «Enlazar el móvil (QR)», y apunta la cámara "
+                                        "al código.")
 
         pintar_nube()
         estado["pintar_nube"] = pintar_nube
-        return panel(ft.Column([texto("Tu ordenador y el móvil", 16, peso="semi"),
+        if dentro:
+            return ft.Column([estado_txt, botones], spacing=10)
+        return panel(ft.Column([texto("Copia de seguridad en Google Drive" if motor_autonomo()
+                                      else "Tu ordenador y el móvil", 16, peso="semi"),
                                 estado_txt, botones], spacing=10))
 
     def enlazar(codigo):
@@ -1409,11 +1442,15 @@ def main(page: ft.Page):
             ft.Container(height=30),
             ft.Image(src="marca/simbolo.png", height=72, fit=ft.BoxFit.CONTAIN),
             texto("Bienvenido a Kinora", 24, peso="semi", text_align=ft.TextAlign.CENTER),
-            texto("En el móvil, Kinora usa los datos de tu ordenador: tus votos, tus almas "
-                  "gemelas, tus amigos y tus recomendaciones. Conecta el mismo Google Drive "
-                  "que en Kinora del ordenador (Ajustes > Copia en Google Drive) y los traigo.",
-                  14, C["GRIS"], text_align=ft.TextAlign.CENTER),
-            panel_nube(),
+            texto("Kinora aprende de tus votos de FilmAffinity y te recomienda qué ver, "
+                  "con el porqué.", 14, C["GRIS"], text_align=ft.TextAlign.CENTER),
+            panel_empezar_fa(),
+            panel(ft.Column([
+                texto("¿Ya usas Kinora en el ordenador?", 16, peso="semi"),
+                texto("Trae aquí todo lo que tiene (votos, almas gemelas, amigos) con el "
+                      "mismo Google Drive que en Kinora del ordenador (Ajustes > Copia en "
+                      "Google Drive). Después el móvil sigue solo.", 13, C["GRIS"]),
+                panel_nube(dentro=True)], spacing=10)),
             panel(ft.Column([
                 texto("¿No usas Kinora en el ordenador?", 16, peso="semi"),
                 texto("Empieza aquí, sin FilmAffinity: vota unas cuantas películas que hayas "
@@ -1421,6 +1458,201 @@ def main(page: ft.Page):
                 ft.OutlinedButton("Empezar sin ordenador", icon=ft.Icons.ARROW_FORWARD,
                                   on_click=lambda e: entrar_sin_fa())], spacing=10))]
         page.update()
+
+    # ---------- el móvil lee FilmAffinity por su cuenta (motor_movil.py) ----------
+
+    def motor_autonomo():
+        try:
+            import motor_movil
+            return motor_movil.autonomo()
+        except Exception:
+            return False
+
+    def arrancar_motor():
+        import motor_movil
+        try:
+            motor_movil.arrancar(datos_nuevos)
+        except Exception as error:
+            print("motor:", repr(error))
+            aviso(str(error) or "No he podido empezar a leer FilmAffinity.")
+
+    def datos_nuevos():
+        """El motor ha traído datos: la primera vez se carga el recomendador; después se
+        recarga como mucho cada 10 minutos (y siempre al terminar una pasada), sin
+        cortar lo que estés viendo. Si hay Drive, sube tus cambios y la copia del día."""
+        ahora = time.time()
+        if estado["rec"] is not None and ahora - estado.get("recargado", 0) < 600:
+            return
+        estado["recargado"] = ahora
+
+        def tarea():
+            try:
+                if estado["rec"] is None:
+                    with candado:
+                        if hay_datos_del_ordenador():
+                            cargar_recomendador()
+                    if estado["rec"] is not None:
+                        estado["cache"].clear()
+                        aviso("Ya tengo tus primeras recomendaciones.")
+                        mostrar()
+                    return
+                nuevo = Recomendador()
+                with candado:
+                    viejo, estado["rec"] = estado["rec"], nuevo
+                if viejo:
+                    viejo.cerrar()
+                estado["cache"].clear()
+                precalentar(nuevo, 1)
+                import movil_nube
+                if movil_nube.conectado():
+                    with candado:
+                        movil_nube.sincronizar()
+            except Exception as error:
+                print("datos nuevos:", repr(error))
+        en_hilo(tarea)
+
+    def texto_motor(s):
+        """Una frase con lo que está haciendo el motor."""
+        fase = s.get("fase")
+        if fase == "freno":
+            return (f"FilmAffinity ha pedido una pausa: sigo a las {s.get('libre') or 'pocas horas'}"
+                    ". Es normal; así nunca nos bloquea.")
+        if fase == "al_dia":
+            siguiente = (s.get("siguiente") or "")[11:16]
+            return "Todo al día." + (f" Próxima revisión a las {siguiente}." if siguiente else "")
+        if fase == "fallo":
+            return "Algo ha fallado; lo reintento en un rato."
+        if fase == "parado" and not s.get("en_marcha"):
+            return "En pausa. Sigo en cuanto abras Kinora."
+        return s.get("paso") or "Empezando..."
+
+    def cuentas_motor(s):
+        def n(x):
+            return f"{x:,}".replace(",", ".")
+        partes = [f"{n(s.get('votos', 0))} votos tuyos"]
+        if s.get("peliculas"):
+            partes.append(f"{n(s['peliculas'])} películas")
+        if s.get("fichas"):
+            partes.append(f"{n(s['fichas'])} fichas")
+        return " · ".join(partes)
+
+    def panel_empezar_fa():
+        caja = ft.TextField(hint_text="Enlace de tu perfil o tu número de usuario",
+                            text_size=14, dense=True, keyboard_type=ft.KeyboardType.URL)
+
+        def empezar(e=None):
+            import motor_movil
+            try:
+                motor_movil.activar(caja.value or "")
+            except ValueError as error:
+                aviso(str(error))
+                return
+            arrancar_motor()
+            mostrar()
+        caja.on_submit = empezar
+        return panel(ft.Column([
+            texto("Con tu cuenta de FilmAffinity", 16, peso="semi"),
+            texto("Pega el enlace de tu perfil (en FilmAffinity: tu nombre > Mis votaciones, "
+                  "y copia la dirección) o tu número de usuario. Tus votos son públicos: no "
+                  "hace falta contraseña. El móvil los lee por su cuenta, sin ordenador.",
+                  13, C["GRIS"]),
+            caja,
+            ft.FilledButton("Empezar", icon=ft.Icons.ARROW_FORWARD, on_click=empezar)],
+            spacing=10))
+
+    def pantalla_espera():
+        """Modo autónomo sin recomendaciones aún: lo que va leyendo el móvil."""
+        import motor_movil
+        paso = texto("", 14)
+        cuentas = texto("", 13, C["GRIS"])
+        marca = object()
+        estado["espera"] = marca
+        lista.controls = [
+            ft.Container(height=30),
+            ft.Image(src="marca/simbolo.png", height=64, fit=ft.BoxFit.CONTAIN),
+            texto("Preparando tu Kinora", 22, peso="semi", text_align=ft.TextAlign.CENTER),
+            panel(ft.Column([
+                ft.ProgressBar(color=C["ACENTO"], bgcolor=C["PANEL_ALTO"], height=4,
+                               border_radius=2),
+                paso, cuentas], spacing=10)),
+            explicacion("Leo tus votos de FilmAffinity a ritmo de persona, para que nunca nos "
+                        "frene: los primeros llegan en unos minutos y con ellos salen tus "
+                        "primeras recomendaciones. Lo demás (corrientes, fichas, pósters) "
+                        "sigue poco a poco mientras usas Kinora."),
+            ft.TextButton("Empezar de otra forma", icon=ft.Icons.ARROW_BACK,
+                          on_click=lambda e: cancelar_autonomo())]
+
+        def refrescar():
+            while estado.get("espera") is marca and estado["rec"] is None:
+                try:
+                    s = motor_movil.situacion()
+                    paso.value = texto_motor(s)
+                    cuentas.value = cuentas_motor(s)
+                    page.update()
+                except Exception as error:
+                    print("espera:", repr(error))
+                time.sleep(3)
+        page.update()
+        en_hilo(refrescar)
+
+    def cancelar_autonomo():
+        import motor_movil
+        motor_movil.parar()
+        config.guardar("modo", None)
+        estado["espera"] = None
+        mostrar()
+
+    def panel_motor():
+        """Yo: el móvil lee FilmAffinity por su cuenta (o la opción de que lo haga)."""
+        import motor_movil
+        if not motor_autonomo():
+            if not config.mi_usuario():
+                return ft.Container()
+
+            def activar(e):
+                motor_movil.activar(config.mi_usuario())
+                arrancar_motor()
+                aviso("Hecho: desde ahora este móvil se actualiza solo, sin el ordenador.")
+                estado["cache"].clear()
+                mostrar()
+            return panel(ft.Column([
+                texto("Sin depender del ordenador", 16, peso="semi"),
+                texto("Que este móvil lea FilmAffinity por su cuenta: tus votos nuevos, lo "
+                      "nuevo de tus almas gemelas, las corrientes y las fichas, al mismo ritmo "
+                      "prudente que el ordenador. Google Drive pasa a ser solo la copia de "
+                      "seguridad.", 13, C["GRIS"]),
+                ft.FilledButton("Actualizar desde el móvil", icon=ft.Icons.PHONE_ANDROID,
+                                on_click=activar)], spacing=10))
+        s = motor_movil.situacion()
+        linea = texto(texto_motor(s), 14)
+        cuentas = texto(cuentas_motor(s), 13, C["GRIS"])
+
+        def revisar(e):
+            motor_movil.revisar_ahora()
+            aviso("Reviso ahora tus votos.")
+        caja = panel(ft.Column([
+            texto("Este móvil se actualiza solo", 16, peso="semi"),
+            linea, cuentas,
+            texto("Lee FilmAffinity mientras Kinora está abierto, a ritmo de persona.", 12,
+                  C["GRIS"]),
+            ft.Row([ft.OutlinedButton("Revisar ahora", icon=ft.Icons.REFRESH,
+                                      on_click=revisar)], wrap=True)], spacing=8))
+        estado["panel_motor"] = caja
+
+        def refrescar():
+            # Al día mientras se ve; termina cuando Yo se vuelve a construir
+            while estado.get("panel_motor") is caja:
+                time.sleep(3)
+                if estado["seccion"] != len(SECCIONES) - 1 or caja not in lista.controls:
+                    continue
+                try:
+                    s = motor_movil.situacion()
+                    linea.value, cuentas.value = texto_motor(s), cuentas_motor(s)
+                    page.update()
+                except Exception as error:
+                    print("panel motor:", repr(error))
+        en_hilo(refrescar)
+        return caja
 
     # ---------- sin FilmAffinity ni ordenador (sin_fa.py) ----------
 
@@ -2634,6 +2866,8 @@ def main(page: ft.Page):
             print("recomendador:", repr(error))
     if modo_sin_fa():
         poner_secciones(SECCIONES_SIN_FA)
+    if motor_autonomo() and (not CAPTURAS or os.environ.get("KINORA_MOTOR")):
+        arrancar_motor()                 # el móvil lee FilmAffinity por su cuenta
     mostrar()
     if ruta_enlace(page.route):          # abierta desde el QR del ordenador
         pass
