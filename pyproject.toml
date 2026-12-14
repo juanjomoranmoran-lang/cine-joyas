@@ -9,13 +9,15 @@
 
 [project]
 name = "kinora"
-version = "1.8.0"
+version = "1.8.1"
 description = "Kinora: tus próximas películas, a partir de lo que ya has visto."
 # Lo que se instala dentro del APK. Solo lo del móvil: nada de pywebview, pystray, Pillow
 # ni PyInstaller, que son del escritorio (requirements.txt). requests y beautifulsoup4 los
 # usan módulos que el móvil importa (donde_ver, nube, descargar_votos, amigos...).
 dependencies = [
     "flet==1.1.2",
+    # Solo lo usa el móvil: tu sesión de FilmAffinity (fa_movil.py). Misma versión que flet
+    "flet-webview==1.1.2",
     "requests>=2.31",
     "beautifulsoup4>=4.12",
 ]
