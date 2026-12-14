@@ -15,6 +15,11 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.9.0", [
+        "Android: Kinora sigue leyendo FilmAffinity con la app cerrada (y la pantalla "
+        "apagada). Mientras trabaja verás una notificación fija, que es lo que Android pide; "
+        "cuando todo está al día, lo dice y el móvil duerme. Se apaga en Yo.",
+    ]),
     ("1.8.1", [
         "Android sin ordenador: «Entrar en FilmAffinity» (en Yo). Escribes tu usuario y "
         "contraseña en la propia página de FilmAffinity (Kinora no los ve) y, con esa "

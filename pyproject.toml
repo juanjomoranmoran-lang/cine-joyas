@@ -9,7 +9,7 @@
 
 [project]
 name = "kinora"
-version = "1.8.1"
+version = "1.9.0"
 description = "Kinora: tus próximas películas, a partir de lo que ya has visto."
 # Lo que se instala dentro del APK. Solo lo del móvil: nada de pywebview, pystray, Pillow
 # ni PyInstaller, que son del escritorio (requirements.txt). requests y beautifulsoup4 los
@@ -18,6 +18,8 @@ dependencies = [
     "flet==1.1.2",
     # Solo lo usa el móvil: tu sesión de FilmAffinity (fa_movil.py). Misma versión que flet
     "flet-webview==1.1.2",
+    # Solo el móvil: seguir con la app cerrada (fondo_movil.py; ver android.yml)
+    "flet-android-notifications==0.13.0",
     "requests>=2.31",
     "beautifulsoup4>=4.12",
 ]
@@ -95,6 +97,8 @@ packages = ["org.videolan.vlc"]
 # INTERNET ya va por defecto en flet build; se deja escrito para que se vea
 [tool.flet.android.permission]
 "android.permission.INTERNET" = true
+"android.permission.POST_NOTIFICATIONS" = true
+"android.permission.WAKE_LOCK" = true
 
 # Pantalla de arranque de Android: negro de la marca con el símbolo
 # (assets/splash_android.png), igual en tema claro y oscuro
