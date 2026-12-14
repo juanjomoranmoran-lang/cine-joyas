@@ -1581,6 +1581,15 @@ def main(page: ft.Page):
                         "sigue poco a poco mientras usas Kinora."),
             ft.TextButton("Empezar de otra forma", icon=ft.Icons.ARROW_BACK,
                           on_click=lambda e: cancelar_autonomo())]
+        if fa_disponible():
+            lista.controls[4:4] = [panel(ft.Column([
+                texto("Mejor aún: entra en FilmAffinity", 15, peso="semi"),
+                texto("Así traigo también tus almas gemelas (las recomendaciones mejoran "
+                      "mucho) y tus amigos, y tus votos del móvil llegan a FilmAffinity. La "
+                      "contraseña la escribes tú en su página; Kinora no la ve.", 13,
+                      C["GRIS"]),
+                ft.FilledButton("Entrar en FilmAffinity", icon=ft.Icons.LOGIN,
+                                on_click=lambda e: entrar_fa())], spacing=8))]
 
         def refrescar():
             while estado.get("espera") is marca and estado["rec"] is None:
@@ -1594,6 +1603,186 @@ def main(page: ft.Page):
                 time.sleep(3)
         page.update()
         en_hilo(refrescar)
+
+    # ---------- tu sesión de FilmAffinity en el móvil (fa_movil.py) ----------
+
+    def fa_disponible():
+        if page.platform != ft.PagePlatform.ANDROID and not os.environ.get("KINORA_FA_WEB"):
+            return False
+        try:
+            import fa_movil
+            return fa_movil.disponible()
+        except Exception:
+            return False
+
+    def pagina_oculta():
+        """El WebView invisible con el que se leen almas y amigos y se vota (se crea la
+        primera vez, al pie de la pantalla principal, de un píxel de alto)."""
+        import fa_movil
+        if estado.get("fa") is None:
+            webview = fa_movil.crear_webview(expand=True)
+            estado["columna_raiz"].controls.append(
+                ft.Container(webview, height=1, opacity=0.01))
+            page.update()
+            time.sleep(2)                # que Android lo monte antes de usarlo
+            estado["fa"] = fa_movil.Pagina(page, webview)
+        return estado["fa"]
+
+    def tarea_fa(funcion):
+        """Las tareas con tu sesión van de una en una (un solo WebView)."""
+        cerrojo = estado.setdefault("fa_cerrojo", threading.Lock())
+
+        def tarea():
+            with cerrojo:
+                try:
+                    funcion()
+                except Exception as error:
+                    print("FilmAffinity en el móvil:", repr(error))
+        en_hilo(tarea)
+
+    def mirar_sesion_fa():
+        """Al abrir: si sigue tu sesión de FilmAffinity (Android la guarda), al día."""
+        if not fa_disponible() or CAPTURAS:
+            return
+
+        def mirar():
+            import fa_movil
+            time.sleep(10)               # primero, que la app arranque tranquila
+            if fa_movil.hay_sesion(pagina_oculta()):
+                estado["fa_sesion"] = True
+                con_sesion()
+        tarea_fa(mirar)
+
+    def entrar_fa():
+        """La página de entrar de FilmAffinity, a pantalla completa: tú escribes tu
+        usuario y contraseña (y pasas la verificación); en cuanto hay sesión, se cierra."""
+        import fa_movil
+        webview = fa_movil.crear_webview(expand=True)
+        vista = vista_detalle("/fa-entrar", "Entrar en FilmAffinity", ft.Column([
+            ft.Container(texto("Escribe tu usuario y contraseña de FilmAffinity. Kinora no "
+                               "los ve: solo usa la sesión para leer tus almas gemelas y "
+                               "tus amigos y poner tus votos.", 12, C["GRIS"]),
+                         padding=ft.Padding(16, 4, 16, 8)),
+            ft.Container(webview, expand=True)], spacing=0, expand=True))
+        page.update()
+
+        def esperar():
+            time.sleep(1.5)
+            pagina = fa_movil.Pagina(page, webview)
+            try:
+                pagina.cargar(fa_movil.URL_ENTRAR, 40)
+            except Exception as error:
+                print("entrar en FA:", repr(error))
+            fin = time.time() + 15 * 60
+            while time.time() < fin and vista in page.views:
+                time.sleep(1.5)
+                try:
+                    if fa_movil.entrando(pagina):
+                        break
+                except Exception:
+                    continue
+            else:
+                return                   # cerrada sin entrar
+            estado["fa_sesion"] = True
+            if vista in page.views:
+                while page.views[-1] is not vista:
+                    cerrar_vista()
+                cerrar_vista()
+            aviso("Has entrado en FilmAffinity. Traigo tus almas gemelas y tus amigos...")
+            tarea_fa(con_sesion)
+        en_hilo(esperar)
+
+    def con_sesion():
+        """Con tu sesión: almas gemelas (una vez a la semana), amigos (si toca) y los votos
+        que tengas pendientes. Va en el hilo de tarea_fa."""
+        import fa_movil
+        pagina = pagina_oculta()
+        estado["cache"].clear()
+        if fa_movil.toca_leer_almas():
+            nuevas = fa_movil.leer_almas(pagina)
+            if nuevas is None:
+                estado["fa_sesion"] = fa_movil.hay_sesion(pagina)
+                if not estado["fa_sesion"]:
+                    return
+            elif nuevas:
+                aviso(f"{nuevas} almas gemelas nuevas: traigo lo que más les gusta.")
+                try:
+                    import motor_movil
+                    motor_movil.revisar_ahora()
+                except Exception:
+                    pass
+        try:
+            import amigos
+            if amigos.toca_leer_lista(hay_sesion=True):
+                time.sleep(fa_movil.PAUSA_ENTRE_VOTOS)
+                r = fa_movil.leer_amigos(pagina)
+                if r.get("sin_sesion"):
+                    estado["fa_sesion"] = False
+                    return
+        except Exception as error:
+            print("amigos en el móvil:", repr(error))
+        pasar_votos_fa()
+
+    def pasar_votos_fa():
+        import fa_movil
+        rec = estado["rec"]
+        if rec is None:
+            return
+        hechos, fallos = fa_movil.pasar_votos(pagina_oculta(), rec, candado,
+                                              avisar=lambda t: aviso(t))
+        if fallos and fallos[0][1] == "sin sesión":
+            estado["fa_sesion"] = False
+            aviso("Tu sesión de FilmAffinity ha caducado: entra otra vez (Yo) para pasar "
+                  "tus votos.")
+        elif fallos:
+            aviso(f"No he podido poner en FilmAffinity «{fallos[0][0]}» ({fallos[0][1]}).")
+        elif hechos:
+            aviso(f"Puesto en FilmAffinity ({hechos} voto{'s' if hechos != 1 else ''}).")
+        if hechos:
+            estado["cache"].clear()
+
+    def enviar_votos_fa(espera=0):
+        """Tras votar en el móvil: en unos segundos (por si cambias la nota), a FilmAffinity."""
+        estado["voto_fa"] = marca = object()
+
+        def tarea():
+            time.sleep(espera)
+            if estado.get("voto_fa") is marca:
+                tarea_fa(pasar_votos_fa)
+        en_hilo(tarea)
+
+    def parte_sesion_fa():
+        """En el panel de Yo: entrar en FilmAffinity o el estado de tu sesión."""
+        if not fa_disponible():
+            return []
+        pendientes = 0
+        if estado["rec"] is not None:
+            try:
+                with candado:
+                    pendientes = len(estado["rec"].votos_pendientes_fa())
+            except Exception:
+                pass
+        if estado.get("fa_sesion"):
+            piezas = [ft.Divider(height=8, color=C["PANEL_ALTO"]),
+                      texto("Has entrado en FilmAffinity", 14, peso="semi"),
+                      texto("Tus votos del móvil se ponen allí solos, y tus almas gemelas y "
+                            "amigos se leen de vez en cuando.", 12, C["GRIS"])]
+            if pendientes:
+                piezas.append(ft.OutlinedButton(
+                    f"Pasar ahora {pendientes} voto{'s' if pendientes != 1 else ''}",
+                    icon=ft.Icons.UPLOAD, on_click=lambda e: tarea_fa(pasar_votos_fa)))
+            return piezas
+        explicacion_ = ("Entra para encontrar almas gemelas nuevas, ver a tus amigos y que "
+                        "tus votos del móvil lleguen a FilmAffinity. La contraseña la escribes "
+                        "tú en su página; Kinora no la ve.")
+        if pendientes:
+            explicacion_ = (f"Tienes {pendientes} voto{'s' if pendientes != 1 else ''} del "
+                            "móvil por poner en FilmAffinity. " + explicacion_)
+        return [ft.Divider(height=8, color=C["PANEL_ALTO"]),
+                texto("Tu cuenta de FilmAffinity", 14, peso="semi"),
+                texto(explicacion_, 12, C["GRIS"]),
+                ft.FilledButton("Entrar en FilmAffinity", icon=ft.Icons.LOGIN,
+                                on_click=lambda e: entrar_fa())]
 
     def cancelar_autonomo():
         import motor_movil
@@ -1636,7 +1825,8 @@ def main(page: ft.Page):
             texto("Lee FilmAffinity mientras Kinora está abierto, a ritmo de persona.", 12,
                   C["GRIS"]),
             ft.Row([ft.OutlinedButton("Revisar ahora", icon=ft.Icons.REFRESH,
-                                      on_click=revisar)], wrap=True)], spacing=8))
+                                      on_click=revisar)], wrap=True)]
+            + parte_sesion_fa(), spacing=8))
         estado["panel_motor"] = caja
 
         def refrescar():
@@ -2692,6 +2882,8 @@ def main(page: ft.Page):
     def sincronizar_en_silencio():
         """Tras votar o marcar, sube los cambios (si hay Drive conectado) sin molestar."""
         estado["cache"].clear()          # lo guardado de las secciones ya no vale
+        if estado.get("fa_sesion"):
+            enviar_votos_fa(espera=5)    # y, con tu sesión en el móvil, a FilmAffinity
         try:
             import movil_nube
             if not movil_nube.conectado():
@@ -2847,11 +3039,11 @@ def main(page: ft.Page):
 
     page.views.clear()
     # En las capturas, la barra de abajo va dentro de la pantalla (para que salga en la foto)
-    foto_raiz = ft.Screenshot(ft.Container(
-        ft.Column([cabecera, progreso_sync, aviso_version, lista] +
-                  ([barra] if CAPTURAS else []), spacing=0,
-                  expand=True),
-        bgcolor=C["FONDO"], expand=True), expand=True)
+    columna_raiz = ft.Column([cabecera, progreso_sync, aviso_version, lista] +
+                             ([barra] if CAPTURAS else []), spacing=0, expand=True)
+    estado["columna_raiz"] = columna_raiz
+    foto_raiz = ft.Screenshot(ft.Container(columna_raiz, bgcolor=C["FONDO"], expand=True),
+                              expand=True)
     estado["foto"] = [foto_raiz]
     raiz = ft.View(route="/", bgcolor=C["FONDO"], padding=0,
                    navigation_bar=None if CAPTURAS else barra,
@@ -2868,6 +3060,7 @@ def main(page: ft.Page):
         poner_secciones(SECCIONES_SIN_FA)
     if motor_autonomo() and (not CAPTURAS or os.environ.get("KINORA_MOTOR")):
         arrancar_motor()                 # el móvil lee FilmAffinity por su cuenta
+        mirar_sesion_fa()                # y, si sigue tu sesión, tus almas, amigos y votos
     mostrar()
     if ruta_enlace(page.route):          # abierta desde el QR del ordenador
         pass

@@ -15,6 +15,12 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.8.1", [
+        "Android sin ordenador: «Entrar en FilmAffinity» (en Yo). Escribes tu usuario y "
+        "contraseña en la propia página de FilmAffinity (Kinora no los ve) y, con esa "
+        "sesión, el móvil encuentra tus almas gemelas nuevas, lee tus amigos y pone en "
+        "FilmAffinity los votos que haces en el móvil.",
+    ]),
     ("1.8.0", [
         "Android sin ordenador: pon tu usuario de FilmAffinity (o, si ya traes tus datos, "
         "Yo > «Actualizar desde el móvil») y el propio móvil lee tus votos, lo nuevo de tus "
