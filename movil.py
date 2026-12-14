@@ -1475,6 +1475,28 @@ def main(page: ft.Page):
         except Exception as error:
             print("motor:", repr(error))
             aviso(str(error) or "No he podido empezar a leer FilmAffinity.")
+            return
+        vigilar_fondo()
+
+    def vigilar_fondo():
+        """Con la app cerrada, una notificación fija mantiene vivo el motor
+        (fondo_movil.py); se pone al día cada 15 s con lo que está haciendo."""
+        fondo = estado.get("fondo")
+        if fondo is None or not fondo.disponible() or estado.get("vigilando_fondo"):
+            return
+        estado["vigilando_fondo"] = True
+
+        def vigilar():
+            import motor_movil
+            while motor_autonomo():
+                try:
+                    fondo.situacion(motor_movil.situacion())
+                except Exception as error:
+                    print("fondo:", repr(error))
+                time.sleep(15)
+            fondo.apagar()
+            estado["vigilando_fondo"] = False
+        en_hilo(vigilar)
 
     def datos_nuevos():
         """El motor ha traído datos: la primera vez se carga el recomendador; después se
@@ -1603,6 +1625,34 @@ def main(page: ft.Page):
                 time.sleep(3)
         page.update()
         en_hilo(refrescar)
+
+    def fondo_activo():
+        import fondo_movil
+        fondo = estado.get("fondo")
+        return bool(fondo and fondo.disponible() and fondo_movil.activado())
+
+    def parte_fondo():
+        """En Yo: seguir actualizando con la app cerrada (sí por defecto)."""
+        import fondo_movil
+        fondo = estado.get("fondo")
+        if not fondo or not fondo.disponible():
+            return []
+
+        def cambiar(e):
+            fondo_movil.activar(bool(e.control.value))
+            ajuste_del_movil(fondo_movil.CLAVE)
+            if e.control.value:
+                vigilar_fondo()
+                aviso("Kinora seguirá con la app cerrada: verás su notificación.")
+            else:
+                en_hilo(fondo.apagar)
+                aviso("Ahora solo leeré FilmAffinity con Kinora abierto.")
+        return [ft.Switch(label="Seguir actualizando con Kinora cerrado",
+                          value=fondo_movil.activado(), on_change=cambiar,
+                          active_color=C["ACENTO"], label_text_style=ft.TextStyle(size=13)),
+                texto("Android lo exige con una notificación fija mientras trabaja. Cuando "
+                      "todo está al día, el móvil duerme y casi no gasta batería.", 12,
+                      C["GRIS"])]
 
     # ---------- tu sesión de FilmAffinity en el móvil (fa_movil.py) ----------
 
@@ -1822,11 +1872,13 @@ def main(page: ft.Page):
         caja = panel(ft.Column([
             texto("Este móvil se actualiza solo", 16, peso="semi"),
             linea, cuentas,
-            texto("Lee FilmAffinity mientras Kinora está abierto, a ritmo de persona.", 12,
+            texto(("Lee FilmAffinity a ritmo de persona, también con Kinora cerrado."
+                   if fondo_activo() else
+                   "Lee FilmAffinity mientras Kinora está abierto, a ritmo de persona."), 12,
                   C["GRIS"]),
             ft.Row([ft.OutlinedButton("Revisar ahora", icon=ft.Icons.REFRESH,
                                       on_click=revisar)], wrap=True)]
-            + parte_sesion_fa(), spacing=8))
+            + parte_fondo() + parte_sesion_fa(), spacing=8))
         estado["panel_motor"] = caja
 
         def refrescar():
@@ -3058,6 +3110,11 @@ def main(page: ft.Page):
             print("recomendador:", repr(error))
     if modo_sin_fa():
         poner_secciones(SECCIONES_SIN_FA)
+    try:
+        import fondo_movil
+        estado["fondo"] = fondo_movil.Fondo(page)    # en el hilo principal (pyjnius)
+    except Exception as error:
+        print("fondo_movil:", repr(error))
     if motor_autonomo() and (not CAPTURAS or os.environ.get("KINORA_MOTOR")):
         arrancar_motor()                 # el móvil lee FilmAffinity por su cuenta
         mirar_sesion_fa()                # y, si sigue tu sesión, tus almas, amigos y votos

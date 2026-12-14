@@ -128,10 +128,25 @@ jobs:
       - name: Construir el APK
         if: env.CON_CLAVES == 'true'
         run: |
-          flet build apk . --yes --verbose \
-            --module-name movil \
-            --build-version "$VERSION" \
-            --build-number "$NUMERO"
+          construir() {
+            flet build apk . --yes --verbose \
+              --module-name movil \
+              --build-version "$VERSION" \
+              --build-number "$NUMERO"
+          }
+          construir
+          # Segundo plano (fondo_movil.py): el servicio de flet-android-notifications tiene
+          # que ir declarado en el manifiesto, y flet build no lo hace. Se añade al proyecto
+          # que ha generado (build/flutter) y se vuelve a construir con él
+          python -m pip install "flet-android-notifications==0.13.0"
+          flet-android-notifications-patch --project-root build/flutter \
+            --foreground-service-type specialUse \
+            --foreground-service-subtype "Lee a ritmo lento los votos de cine del usuario en FilmAffinity mientras la app está cerrada"
+          grep -q "ForegroundService" build/flutter/android/app/src/main/AndroidManifest.xml \
+            || { echo "::error::El manifiesto no lleva el servicio en primer plano"; exit 1; }
+          construir
+          grep -q "ForegroundService" build/flutter/android/app/src/main/AndroidManifest.xml \
+            || { echo "::error::flet build ha rehecho el manifiesto y ha quitado el servicio"; exit 1; }
           # Un nombre que diga qué es, como el zip de Windows
           ls -la build/apk || true
           movil=$(find build/apk -maxdepth 1 -name "*arm64*.apk" | head -n 1)
