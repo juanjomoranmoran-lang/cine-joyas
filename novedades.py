@@ -15,6 +15,14 @@ import config
 CLAVE_VISTA = "version_vista"     # ajuste: última versión cuyas novedades se enseñaron
 
 NOVEDADES = [
+    ("1.8.0", [
+        "Android sin ordenador: pon tu usuario de FilmAffinity (o, si ya traes tus datos, "
+        "Yo > «Actualizar desde el móvil») y el propio móvil lee tus votos, lo nuevo de tus "
+        "almas gemelas, las corrientes, las fichas y TMDb, al mismo ritmo prudente que el "
+        "ordenador, mientras Kinora está abierto.",
+        "Android: en modo sin ordenador, Google Drive es solo la copia de seguridad: el móvil "
+        "sube la suya una vez al día y nunca la cambia por la del ordenador.",
+    ]),
     ("1.7.3", [
         "Android: las fichas ya no se hacen esperar la primera vez: lo que necesitan (su "
         "familia, «Te recordará a…», la estética) se prepara en segundo plano al abrir Kinora.",

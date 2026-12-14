@@ -15,7 +15,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-VERSION = "1.7.3"
+VERSION = "1.8.0"
 
 # Carpeta de la aplicación: la del ejecutable si va empaquetada; si no, la de este archivo.
 # Todas las rutas (datos/, .env, traducciones.csv...) son relativas a ella.
@@ -35,9 +35,18 @@ if SALIDA and not getattr(sys, "_cine_joyas_salida", False):
     sys._cine_joyas_salida = True
 
 
+# En Android no se pueden lanzar procesos aparte: el móvil (movil.py) pone esto a True y
+# los scripts auxiliares (TMDb, Wikidata...) se ejecutan dentro de la propia app
+EN_PROCESO = False
+EN_PROCESO_MARCA = "@modulo"
+
+
 def comando(script, *argumentos):
     """Orden para lanzar uno de los scripts (gestor_descargas, wikidata...) como proceso
-    aparte: con Python, «python -u script.py»; empaquetada, el propio ejecutable."""
+    aparte: con Python, «python -u script.py»; empaquetada, el propio ejecutable.
+    En el móvil, una marca que gestor_descargas.ejecutar corre dentro de la app."""
+    if EN_PROCESO:
+        return [EN_PROCESO_MARCA, script, *argumentos]
     if CONGELADA:
         # Kinora.exe si está (aunque se haya abierto la copia «Cine Joyas.exe» de antes del
         # cambio de nombre: son el mismo programa)

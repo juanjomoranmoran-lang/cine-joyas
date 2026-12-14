@@ -39,6 +39,10 @@ RUTA_COPIA = Path("datos") / "copia_movil.json"   # qué copia de Drive se bajó
 # de «Volver a ver», los retos...): al bajar una copia nueva del ordenador se conservan los
 # que el móvil ha tocado, para no perderlos. Los del ordenador siguen valiendo para el resto.
 RUTA_AJUSTES_MOVIL = Path("datos") / "ajustes_movil.json"
+# Modo autónomo (el móvil lee FilmAffinity por su cuenta, motor_movil.py): Drive es solo
+# la copia de seguridad que sube el propio móvil, como mucho una vez al día
+RUTA_SUBIDA = Path("datos") / "copia_subida.json"
+HORAS_ENTRE_COPIAS = 24
 SIEMPRE_DEL_MOVIL = ("tema_movil", "actualizacion_mirada_movil")
 CLAVES = ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "TMDB_TOKEN")
 
@@ -226,7 +230,7 @@ def _es_nueva(info):
 def hay_copia_nueva():
     """True si en Drive hay una copia completa más nueva que la del móvil (o el móvil aún
     no tiene ninguna y en Drive sí la hay). Lanza ErrorNube si no se puede mirar."""
-    if not conectado():
+    if not conectado() or (_autonomo() and _hay_base()):
         return False
     return _es_nueva(_con_textos_claros(nube.info_copia))
 
@@ -292,7 +296,45 @@ def _devolver_ajustes(valores):
         bd.close()
 
 
+def _autonomo():
+    try:
+        import motor_movil
+        return motor_movil.autonomo()
+    except Exception:
+        return False
+
+
+def _toca_copia():
+    try:
+        hecha = json.loads(RUTA_SUBIDA.read_text(encoding="utf-8")).get("fecha")
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(
+            hecha.replace("Z", "+00:00"))).total_seconds() > HORAS_ENTRE_COPIAS * 3600
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def copia_de_seguridad(avisar=None, forzar=False):
+    """Modo autónomo: sube la copia completa del móvil a Drive (si toca o forzar).
+    Devuelve True si la ha subido."""
+    if not conectado() or not (forzar or _toca_copia()):
+        return False
+    _con_textos_claros(nube.hacer_copia, RUTA_BD, _aviso(avisar))
+    RUTA_SUBIDA.write_text(json.dumps({
+        "fecha": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}), encoding="utf-8")
+    return True
+
+
 def _sincronizar(aviso, forzar_copia):
+    if _autonomo() and _hay_base():
+        # El móvil va por su cuenta: nunca se sustituye su base de datos por la del
+        # ordenador; solo se intercambian votos y marcas, y se sube la copia de seguridad
+        cambios = nube.intercambiar_cambios(RUTA_BD, aviso)
+        subida = copia_de_seguridad(aviso)
+        texto = (f"{cambios} cambios nuevos de tus otros equipos." if cambios
+                 else "Todo al día.")
+        if subida:
+            texto += " Copia de seguridad subida a tu Drive."
+        return {"copia": False, "fecha_copia": None, "cambios": cambios, "texto": texto}
     aviso("Miro qué hay en tu Google Drive...", None)
     info = nube.info_copia()
     hay_base = _hay_base()

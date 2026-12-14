@@ -614,7 +614,7 @@ def tmdb_en_segundo_plano(bd):
             sys.stdout.flush()
         finally:
             bd_hilo.close()
-    hilo = threading.Thread(target=tarea, daemon=True)
+    hilo = threading.Thread(target=tarea, daemon=True, name="motor-tmdb")
     hilo.start()
     EN_SEGUNDO_PLANO.append(hilo)
 
@@ -637,7 +637,7 @@ def estilo_en_segundo_plano():
                  **({"creationflags": subprocess.CREATE_NO_WINDOW}
                     if os.name == "nt" else {}))
     ESTILO.clear()
-    hilo = threading.Thread(target=tarea, daemon=True)
+    hilo = threading.Thread(target=tarea, daemon=True, name="motor-estilo")
     hilo.start()
     ESTILO.append(hilo)
 
@@ -704,9 +704,38 @@ def parar():
 HIJOS = set()     # procesos auxiliares en marcha (TMDb, Wikidata...)
 
 
+EN_PROCESO = threading.Lock()   # en el móvil, los scripts auxiliares de uno en uno
+
+
+def ejecutar_en_proceso(script, argumentos):
+    """En Android (sin procesos aparte): el script corre aquí mismo, como si lo hubieran
+    lanzado con «python script.py argumentos». Devuelve su código de salida."""
+    import runpy
+    with EN_PROCESO:
+        guardado = sys.argv
+        sys.argv = [f"{script}.py", *argumentos]
+        try:
+            runpy.run_module(script, run_name="__main__")
+            return 0
+        except SystemExit as salida:
+            if salida.code not in (None, 0):
+                print(salida.code if isinstance(salida.code, str) else
+                      f"{script} ha terminado con el código {salida.code}")
+                return salida.code if isinstance(salida.code, int) else 1
+            return 0
+        except Exception:
+            traceback.print_exc()
+            return 1
+        finally:
+            sys.argv = guardado
+            sys.stdout.flush()
+
+
 def ejecutar(orden, **opciones):
     """Como subprocess.run, pero si piden parar, cierra el proceso auxiliar al momento.
     Devuelve el código de salida (o None si se ha parado)."""
+    if orden and orden[0] == config.EN_PROCESO_MARCA:
+        return ejecutar_en_proceso(orden[1], orden[2:])
     hijo = subprocess.Popen(orden, **opciones)
     HIJOS.add(hijo)
     try:
